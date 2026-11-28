@@ -113,6 +113,7 @@ import {
   type StripeClient,
   StripeCustomerRepository,
   StripeCustomerService,
+  StripeSubscriptionCanceller,
   SubscriptionRepository,
   SubscriptionService,
   SubscriptionSync,
@@ -325,6 +326,12 @@ export function createApp(): Hono<{ Bindings: WorkerBindings }> {
         consoleAccountServiceLogger,
         premiumCancellationService,
         persistOutboxEvent,
+        queryExecutor
+          ? new StripeSubscriptionCanceller(
+              getStripeClient(context.bindings),
+              new SubscriptionRepository(queryExecutor),
+            )
+          : undefined,
       )
     },
     resolveSession: function resolveSession(context) {

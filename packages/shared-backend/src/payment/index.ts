@@ -21,6 +21,7 @@ export {
   type AccountSession,
   type PaymentServiceLogger,
 } from './types'
+export { StripeSubscriptionCanceller } from './subscription-canceller'
 export { SubscriptionService } from './subscription-service'
 export { SubscriptionSync, isSubscriptionSyncEvent, type SubscriptionSyncOutcome } from './subscription-sync'
 export { SubscriptionRepository, isLiveSubscriptionConflict, type SubscriptionRecord } from './subscription-repository'
