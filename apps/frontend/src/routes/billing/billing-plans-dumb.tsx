@@ -60,13 +60,15 @@ function ExistingPlanNotice(props: BillingPlansDumbProps) {
 function renderPlansContent(props: BillingPlansDumbProps) {
   if (props.plansLoading) {
     return (
-      <p
-        aria-live="polite"
-        className="mt-2 rounded-md border border-slate-800 bg-slate-950/70 px-3 py-2 text-sm text-slate-300"
-        role="status"
-      >
-        Loading plans...
-      </p>
+      <div className="mt-4">
+        <p aria-live="polite" className="sr-only" role="status">
+          Loading plans...
+        </p>
+        <div aria-hidden="true" className="grid gap-3 sm:grid-cols-2">
+          <div className="h-36 animate-pulse rounded-lg bg-slate-800/60 motion-reduce:animate-none" />
+          <div className="h-36 animate-pulse rounded-lg bg-slate-800/60 motion-reduce:animate-none" />
+        </div>
+      </div>
     )
   }
 
@@ -108,12 +110,14 @@ function renderPlansContent(props: BillingPlansDumbProps) {
             key={plan.lookup_key}
             role="group"
           >
-            <p className="font-medium text-white">{plan.display_name}</p>
-            <p className="text-sm text-slate-300">{plan.credits_per_period} credits per month</p>
-            <p className="text-sm font-semibold text-emerald-300">
+            <p className="text-balance font-medium text-white">{plan.display_name}</p>
+            <p className="text-sm text-slate-300 tabular-nums">
+              {plan.credits_per_period} credits per month
+            </p>
+            <p className="text-sm font-semibold text-emerald-300 tabular-nums">
               {formatCentsToUsd(plan.amount_cents)} per month
             </p>
-            <p className="text-sm text-slate-400">
+            <p className="text-sm text-slate-300 tabular-nums">
               {formatCentsToUsd(plan.amount_cents / plan.credits_per_period)} per credit
             </p>
             <button
