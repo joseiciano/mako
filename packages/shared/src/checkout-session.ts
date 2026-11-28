@@ -13,5 +13,6 @@ export type CreateCheckoutSessionResponse = z.infer<typeof createCheckoutSession
 export const checkoutSessionStatusResponseSchema = z.object({
   status: z.enum(['open', 'complete', 'expired']),
   payment_status: z.enum(['paid', 'unpaid', 'no_payment_required']),
+  fulfilled: z.boolean(),
 })
 export type CheckoutSessionStatusResponse = z.infer<typeof checkoutSessionStatusResponseSchema>

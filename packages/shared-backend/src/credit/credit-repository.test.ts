@@ -303,4 +303,19 @@ describe('CreditRepository', function creditRepositorySuite() {
     expect(queryExecutor.queries[0]?.text).not.toContain('"Credit_Transactions"')
     expect(queryExecutor.queries[0]?.values).toEqual(['22222222-2222-4222-8222-222222222222'])
   })
+
+  it('reports whether a credit transaction exists for a stripe source id', async function testHasTransactionForSource() {
+    const found = createMockQueryExecutor(function handleQuery() {
+      return { rows: [{ exists: true }], rowCount: 1 }
+    })
+    const missing = createMockQueryExecutor(function handleQuery() {
+      return { rows: [], rowCount: 0 }
+    })
+
+    expect(await new CreditRepository(found).hasTransactionForSource('cs_test_1')).toBe(true)
+    expect(await new CreditRepository(missing).hasTransactionForSource('cs_test_2')).toBe(false)
+    expect(found.queries[0]?.text).toContain('FROM credit_transactions')
+    expect(found.queries[0]?.text).toContain('stripe_source_id = $1')
+    expect(found.queries[0]?.values).toEqual(['cs_test_1'])
+  })
 })

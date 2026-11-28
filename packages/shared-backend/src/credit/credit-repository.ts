@@ -187,6 +187,22 @@ export class CreditRepository {
     return Number(countResult.rows[0]?.count ?? 0)
   }
 
+  async hasTransactionForSource(stripeSourceId: string): Promise<boolean> {
+    const result = await this.getQueryExecutor().query<{ exists: boolean }>(
+      createSqlQuery(
+        `
+          SELECT 1 AS exists
+          FROM credit_transactions
+          WHERE stripe_source_id = $1
+          LIMIT 1;
+        `,
+        [stripeSourceId],
+      ),
+    )
+
+    return result.rows.length > 0
+  }
+
   private getQueryExecutor(): SqlQueryExecutor {
     const queryExecutor = this.dependencies.queryExecutor
 

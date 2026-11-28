@@ -23,9 +23,29 @@ describe('checkout session schemas', function checkoutSessionSchemasSuite() {
 
   it('limits the status response to the known status and payment_status values and strips extra fields', function testStatus() {
     expect(
-      checkoutSessionStatusResponseSchema.parse({ status: 'complete', payment_status: 'paid', client_secret: 'x' }),
-    ).toEqual({ status: 'complete', payment_status: 'paid' })
-    expect(checkoutSessionStatusResponseSchema.safeParse({ status: 'weird', payment_status: 'paid' }).success).toBe(false)
-    expect(checkoutSessionStatusResponseSchema.safeParse({ status: 'open', payment_status: 'refunded' }).success).toBe(false)
+      checkoutSessionStatusResponseSchema.parse({
+        status: 'complete',
+        payment_status: 'paid',
+        fulfilled: true,
+        client_secret: 'x',
+      }),
+    ).toEqual({ status: 'complete', payment_status: 'paid', fulfilled: true })
+    expect(
+      checkoutSessionStatusResponseSchema.safeParse({ status: 'weird', payment_status: 'paid', fulfilled: false }).success,
+    ).toBe(false)
+    expect(
+      checkoutSessionStatusResponseSchema.safeParse({ status: 'open', payment_status: 'refunded', fulfilled: false })
+        .success,
+    ).toBe(false)
+  })
+
+  it('requires a boolean fulfilled flag in the status response', function testFulfilled() {
+    expect(checkoutSessionStatusResponseSchema.safeParse({ status: 'complete', payment_status: 'paid' }).success).toBe(
+      false,
+    )
+    expect(
+      checkoutSessionStatusResponseSchema.safeParse({ status: 'complete', payment_status: 'paid', fulfilled: 'yes' })
+        .success,
+    ).toBe(false)
   })
 })

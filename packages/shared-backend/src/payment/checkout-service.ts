@@ -13,6 +13,11 @@ import {
 const INTEGRATION_IDENTIFIER = 'mako_billing_form'
 const CHECKOUT_SESSION_ID_PATTERN = /^cs_[A-Za-z0-9_]+$/
 
+/** Read-only lookup into the credit ledger, keyed by the Checkout Session id. */
+export type CheckoutFulfillmentLookup = {
+  hasTransactionForSource(stripeSourceId: string): Promise<boolean>
+}
+
 type CheckoutLineItem = { price: string; quantity: number }
 
 export type CheckoutSessionParamsInput = {
@@ -56,6 +61,7 @@ export class CheckoutService {
     private readonly prices: PriceResolver,
     private readonly logger: PaymentServiceLogger,
     private readonly frontendOrigin: string | undefined,
+    private readonly credits: CheckoutFulfillmentLookup,
   ) {}
 
   async createCheckoutSession(userId: string, lookupKey: string): Promise<CreateCheckoutSessionResponse> {
@@ -91,7 +97,14 @@ export class CheckoutService {
     if (session.client_reference_id !== userId) {
       throw new CheckoutSessionNotFoundError()
     }
-    return { status: session.status ?? 'open', payment_status: session.payment_status }
+    const status = session.status ?? 'open'
+    // The webhook records the grant under the session id, so a ledger row means
+    // credits are already in the balance. Only a paid, complete session can have one.
+    const fulfilled =
+      status === 'complete' && session.payment_status === 'paid'
+        ? await this.credits.hasTransactionForSource(session.id)
+        : false
+    return { status, payment_status: session.payment_status, fulfilled }
   }
 
   private async createPackSession(userId: string, lookupKey: string): Promise<CreateCheckoutSessionResponse> {

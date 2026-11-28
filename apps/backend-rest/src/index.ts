@@ -549,6 +549,7 @@ export function createApp(): Hono<{ Bindings: WorkerBindings }> {
         createPriceResolver({ stripe, logger: consolePaymentLogger }),
         consolePaymentLogger,
         context.bindings.FRONTEND_ORIGIN,
+        new CreditRepository(queryExecutor),
       )
     },
     resolveSession: function resolveSession(context) {

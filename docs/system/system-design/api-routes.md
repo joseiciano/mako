@@ -173,6 +173,21 @@ Shapes:
     - Credit balance does not change until the webhook processes `payment_intent.succeeded`.
   - **Query Params**: None
 
+- **`POST /api/payments/checkout-session`**
+  - **Description**: Creates an embedded Stripe Checkout Session for a credit pack. Authenticated route.
+  - **Request Body**: `{ lookup_key: string }` (a catalog lookup key such as `mako_credits_10`; unknown keys are rejected with 400)
+  - **Response Body**: `{ client_secret: string }`
+  - **Query Params**: None
+
+- **`GET /api/payments/checkout-session/:id`**
+  - **Description**: Returns the status of one of the authenticated user's Checkout Sessions, for the `/billing?session_id=` return flow. Authenticated route.
+  - **Request Body**: None
+  - **Response Body**: `{ status: "open" | "complete" | "expired", payment_status: "paid" | "unpaid" | "no_payment_required", fulfilled: boolean }`
+  - **Behavior Rules**:
+    - `fulfilled` is true when `credit_transactions` has a row whose `stripe_source_id` is the session id, meaning the webhook already granted the credits. It is read-only and only looked up for a `complete` and `paid` session; otherwise it is false.
+    - A malformed id, a missing session, or another user's session returns 404.
+  - **Query Params**: None
+
 - **`POST /api/payments/webhook`**
   - **Description**: Stripe webhook handler for fulfilling credit purchases. (Internal only)
   - **Request Body**: `Stripe.Event`

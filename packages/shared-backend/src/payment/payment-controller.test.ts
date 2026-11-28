@@ -16,7 +16,7 @@ const session = { userId: 'user-1' } as unknown as AccountSession
 
 function setup(resolved: AccountSession | null = session) {
   const createCheckoutSession = vi.fn().mockResolvedValue({ client_secret: 'cs_secret_1' })
-  const getCheckoutSessionStatus = vi.fn().mockResolvedValue({ status: 'open', payment_status: 'unpaid' })
+  const getCheckoutSessionStatus = vi.fn().mockResolvedValue({ status: 'open', payment_status: 'unpaid', fulfilled: false })
   const checkout = { createCheckoutSession, getCheckoutSessionStatus } as unknown as CheckoutService
   const app = new Hono<{ Bindings: Record<string, unknown> }>()
   registerPaymentController(app, {
@@ -101,8 +101,17 @@ describe('GET /api/payments/checkout-session/:id', function statusRouteSuite() {
     const res = await app.request('/api/payments/checkout-session/cs_test_1')
 
     expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ status: 'open', payment_status: 'unpaid' })
+    expect(await res.json()).toEqual({ status: 'open', payment_status: 'unpaid', fulfilled: false })
     expect(getCheckoutSessionStatus).toHaveBeenCalledWith('user-1', 'cs_test_1')
+  })
+
+  it('passes the fulfilled flag through', async function testFulfilledFlag() {
+    const { app, getCheckoutSessionStatus } = setup()
+    getCheckoutSessionStatus.mockResolvedValue({ status: 'complete', payment_status: 'paid', fulfilled: true })
+
+    const res = await app.request('/api/payments/checkout-session/cs_test_1')
+
+    expect(await res.json()).toEqual({ status: 'complete', payment_status: 'paid', fulfilled: true })
   })
 
   it('returns 401 without a session', async function testUnauthenticated() {

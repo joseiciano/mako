@@ -23,8 +23,10 @@ function setup(options: { origin?: string | undefined; retrieveImpl?: () => Prom
   const prices: PriceResolver = { resolvePrice }
   const logger = { info: vi.fn(), error: vi.fn() }
   const frontendOrigin = 'origin' in options ? options.origin : origin
-  const service = new CheckoutService(stripe, customers, prices, logger, frontendOrigin)
-  return { service, create, retrieve, getOrCreateStripeCustomer, resolvePrice, logger }
+  const hasTransactionForSource = vi.fn().mockResolvedValue(false)
+  const credits = { hasTransactionForSource }
+  const service = new CheckoutService(stripe, customers, prices, logger, frontendOrigin, credits)
+  return { service, create, retrieve, hasTransactionForSource, getOrCreateStripeCustomer, resolvePrice, logger }
 }
 
 describe('buildCheckoutSessionParams', function buildParamsSuite() {
@@ -154,8 +156,57 @@ describe('CheckoutService.getCheckoutSessionStatus', function statusSuite() {
 
     const result = await service.getCheckoutSessionStatus(userId, 'cs_test_1')
 
-    expect(result).toEqual({ status: 'complete', payment_status: 'paid' })
+    expect(result).toEqual({ status: 'complete', payment_status: 'paid', fulfilled: false })
     expect(retrieve).toHaveBeenCalledWith('cs_test_1')
+  })
+
+  it('reports fulfilled when a credit transaction exists for the session id', async function testFulfilled() {
+    const { service, hasTransactionForSource } = setup({
+      retrieveImpl: async () => ({
+        id: 'cs_test_1',
+        client_reference_id: userId,
+        status: 'complete',
+        payment_status: 'paid',
+      }),
+    })
+    hasTransactionForSource.mockResolvedValue(true)
+
+    const result = await service.getCheckoutSessionStatus(userId, 'cs_test_1')
+
+    expect(result.fulfilled).toBe(true)
+    expect(hasTransactionForSource).toHaveBeenCalledWith('cs_test_1')
+  })
+
+  it('does not query credits for sessions that are not complete and paid', async function testNoLookup() {
+    const { service, hasTransactionForSource } = setup({
+      retrieveImpl: async () => ({
+        id: 'cs_test_1',
+        client_reference_id: userId,
+        status: 'complete',
+        payment_status: 'unpaid',
+      }),
+    })
+
+    const result = await service.getCheckoutSessionStatus(userId, 'cs_test_1')
+
+    expect(result).toEqual({ status: 'complete', payment_status: 'unpaid', fulfilled: false })
+    expect(hasTransactionForSource).not.toHaveBeenCalled()
+  })
+
+  it('does not query credits for another user\'s session', async function testNoLookupOtherUser() {
+    const { service, hasTransactionForSource } = setup({
+      retrieveImpl: async () => ({
+        id: 'cs_test_1',
+        client_reference_id: 'user-2',
+        status: 'complete',
+        payment_status: 'paid',
+      }),
+    })
+
+    await expect(service.getCheckoutSessionStatus(userId, 'cs_test_1')).rejects.toBeInstanceOf(
+      CheckoutSessionNotFoundError,
+    )
+    expect(hasTransactionForSource).not.toHaveBeenCalled()
   })
 
   it("throws not-found for another user's session", async function testOtherUser() {
