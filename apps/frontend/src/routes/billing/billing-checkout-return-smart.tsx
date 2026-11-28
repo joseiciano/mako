@@ -1,12 +1,11 @@
 import type { CheckoutSessionStatusResponse } from '@mako/shared'
 import { useQueryClient } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { useEffect } from 'react'
 import { useAccount } from '#/hooks/use-account'
 import { useFulfillmentPolling } from '#/hooks/use-fulfillment-polling'
-import { useCheckoutSessionStatus } from '#/hooks/use-payments'
+import { useCheckoutSessionStatus, useSubscription } from '#/hooks/use-payments'
 import { refreshBillingQueries } from '#/lib/refresh-billing-queries'
 import { BillingCheckoutDumb, type FulfillmentView } from './billing-checkout-dumb'
-import { readCheckoutKind, type CheckoutKind } from './billing-checkout-kind'
 import type { CheckoutStatus } from './billing-checkout-state'
 
 export type BillingCheckoutReturnProps = {
@@ -30,12 +29,12 @@ export function BillingCheckoutReturn(props: BillingCheckoutReturnProps) {
   const sessionQuery = useCheckoutSessionStatus(props.sessionId)
   const account = useAccount()
 
-  // The status endpoint does not say whether the session was a plan or a pack.
-  const [kind] = useState(readCheckoutKind)
+  const subscription = useSubscription()
+  const kind = sessionQuery.data?.mode === 'subscription' ? 'plan' : 'pack'
   const includeSubscription = kind === 'plan'
 
   const status = deriveReturnStatus(sessionQuery)
-  const settlement = sessionQuery.data ? deriveSettlement(sessionQuery.data, kind) : undefined
+  const settlement = sessionQuery.data ? deriveSettlement(sessionQuery.data) : undefined
   const polling = useFulfillmentPolling({
     enabled: status === 'pending-fulfillment' && settlement === 'awaiting-credits',
     watchSubscription: includeSubscription,
@@ -48,7 +47,7 @@ export function BillingCheckoutReturn(props: BillingCheckoutReturnProps) {
         void refreshBillingQueries(queryClient, { includeSubscription })
       }
     },
-    [settlement, queryClient],
+    [settlement, includeSubscription, queryClient],
   )
 
   const fulfillment: FulfillmentView | undefined =
@@ -82,7 +81,11 @@ export function BillingCheckoutReturn(props: BillingCheckoutReturnProps) {
       fulfillment={fulfillment}
       credits={settlement === 'fulfilled' ? account.data?.credits : polling.credits}
       kind={kind}
-      subscribedCredits={polling.subscription?.credits_per_period}
+      subscribedCredits={
+        settlement === 'fulfilled'
+          ? subscription.data?.subscription?.credits_per_period
+          : polling.subscription?.credits_per_period
+      }
     />
   )
 }
@@ -91,18 +94,14 @@ type Settlement = 'fulfilled' | 'processing' | 'awaiting-credits'
 
 // Only meaningful for a complete session. `unpaid` is a delayed payment method
 // (for example a bank debit) that has not settled, so credits are not on the way yet.
-// `fulfilled` is always false for a subscription session, so a plan never uses it.
-function deriveSettlement(
-  data: CheckoutSessionStatusResponse,
-  kind: CheckoutKind,
-): Settlement | undefined {
+function deriveSettlement(data: CheckoutSessionStatusResponse): Settlement | undefined {
   if (data.status !== 'complete') {
     return undefined
   }
   if (data.payment_status === 'unpaid') {
     return 'processing'
   }
-  return data.fulfilled && kind === 'pack' ? 'fulfilled' : 'awaiting-credits'
+  return data.fulfilled ? 'fulfilled' : 'awaiting-credits'
 }
 
 function deriveReturnStatus(

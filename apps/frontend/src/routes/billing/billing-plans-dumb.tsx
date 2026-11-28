@@ -122,6 +122,7 @@ function renderPlansContent(props: BillingPlansDumbProps) {
             </p>
             <button
               className={`mt-3 w-fit ${primaryButtonClass}`}
+              aria-label={`Subscribe to ${plan.display_name}`}
               disabled={props.subscribeDisabled}
               onClick={function handleSubscribe() {
                 props.onSubscribe(plan.lookup_key)

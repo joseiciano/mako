@@ -45,9 +45,7 @@ describe('BillingPlansDumb', function plansDumbSuite() {
     const { onSubscribe } = renderPlansDumb()
 
     fireEvent.click(
-      within(screen.getByRole('group', { name: 'Intensive' })).getByRole('button', {
-        name: 'Subscribe',
-      }),
+      screen.getByRole('button', { name: 'Subscribe to Intensive' }),
     )
 
     expect(onSubscribe).toHaveBeenCalledWith('mako_plan_intensive_monthly')
@@ -56,7 +54,7 @@ describe('BillingPlansDumb', function plansDumbSuite() {
   it('disables every Subscribe button while a checkout is open', function run() {
     const { onSubscribe } = renderPlansDumb({ subscribeDisabled: true })
 
-    for (const button of screen.getAllByRole('button', { name: 'Subscribe' })) {
+    for (const button of screen.getAllByRole('button', { name: /^Subscribe to / })) {
       expect(button).toBeDisabled()
     }
     expect(onSubscribe).not.toHaveBeenCalled()

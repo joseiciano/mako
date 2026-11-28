@@ -1,7 +1,6 @@
 import type { ReactNode } from 'react'
 import { useEffect, useRef } from 'react'
 import type { FulfillmentPhase } from '#/hooks/use-fulfillment-polling'
-import type { CheckoutKind } from './billing-checkout-kind'
 import type { CheckoutStatus } from './billing-checkout-state'
 
 export type BillingCheckoutDumbProps = {
@@ -23,7 +22,7 @@ export type BillingCheckoutDumbProps = {
   /** Balance once fulfillment landed. */
   credits?: number
   /** Plan purchases use the subscribed wording instead of the credit-pack wording. */
-  kind?: CheckoutKind
+  kind?: 'pack' | 'plan'
   /** Credits the new plan added (its credits per month); plans only. */
   subscribedCredits?: number
 }
@@ -310,9 +309,10 @@ function renderPlanFulfillment(
         {phase === 'polling' && 'Payment received. Setting up your plan...'}
         {phase === 'processing' &&
           'Your payment is processing. Your plan starts once it settles.'}
-        {phase === 'updated' && (
+        {phase === 'updated' && props.subscribedCredits === undefined && 'Subscribed. Credits added.'}
+        {phase === 'updated' && props.subscribedCredits !== undefined && (
           <>
-            Subscribed. <span className="tabular-nums">{props.subscribedCredits ?? 0}</span> credits
+            Subscribed. <span className="tabular-nums">{props.subscribedCredits}</span> credits
             added.
           </>
         )}

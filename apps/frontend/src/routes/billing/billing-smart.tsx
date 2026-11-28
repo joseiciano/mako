@@ -112,6 +112,7 @@ export function BillingSmart(props: BillingSmartProps) {
   function handleSubscriptionExists() {
     setActiveCheckout(undefined)
     setSubscriptionExists(true)
+    void subscriptionQuery.refetch()
   }
 
   const selectedPackage = packagesQuery.data?.packages.find(

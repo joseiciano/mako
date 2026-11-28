@@ -186,13 +186,13 @@ describe('use-payments data layer', function usePaymentsSuite() {
         )
         expect(init?.method).toBeUndefined()
         return new Response(
-          JSON.stringify({ status: 'complete', payment_status: 'paid', fulfilled: true }),
+          JSON.stringify({ status: 'complete', payment_status: 'paid', fulfilled: true, mode: 'subscription' }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         )
       },
     )
 
-    expect(result).toEqual({ status: 'complete', payment_status: 'paid', fulfilled: true })
+    expect(result).toEqual({ status: 'complete', payment_status: 'paid', fulfilled: true, mode: 'subscription' })
   })
 
   it('surfaces a 404 for another user\'s session as an error', async function run() {

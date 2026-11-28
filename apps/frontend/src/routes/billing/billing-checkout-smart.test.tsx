@@ -1,7 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import React from 'react'
-import { readCheckoutKind } from './billing-checkout-kind'
 import { ApiError } from '#/lib/http-transport'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { BillingCheckout } from './billing-checkout-smart'
@@ -429,11 +428,6 @@ describe('BillingCheckout status machine', function billingCheckoutSuite() {
       const keys = invalidate.mock.calls.map((call) => JSON.stringify(call[0]?.queryKey))
       expect(keys).toContain(JSON.stringify(['payments', 'subscription']))
       expect(keys).toContain(JSON.stringify(['account']))
-    })
-
-    it('remembers the checkout kind so a redirect return can tell a plan from a pack', function run() {
-      renderCheckout(planOverrides)
-      expect(readCheckoutKind()).toBe('plan')
     })
   })
 })

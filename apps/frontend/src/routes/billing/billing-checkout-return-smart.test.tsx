@@ -1,11 +1,10 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { rememberCheckoutKind } from './billing-checkout-kind'
 import { BillingCheckoutReturn } from './billing-checkout-return-smart'
 
 const mocks = vi.hoisted(function createMocks() {
-  return { status: vi.fn(), polling: vi.fn(), account: vi.fn() }
+  return { status: vi.fn(), polling: vi.fn(), account: vi.fn(), subscription: vi.fn() }
 })
 
 vi.mock('#/hooks/use-payments', async function mockPayments(importOriginal) {
@@ -13,6 +12,7 @@ vi.mock('#/hooks/use-payments', async function mockPayments(importOriginal) {
   return {
     subscriptionQueryKey: actual.subscriptionQueryKey,
     useCheckoutSessionStatus: mocks.status,
+    useSubscription: mocks.subscription,
   }
 })
 vi.mock('#/hooks/use-account', function mockAccount() {
@@ -50,7 +50,7 @@ describe('BillingCheckoutReturn', function billingCheckoutReturnSuite() {
     mocks.status.mockReset()
     mocks.polling.mockReset().mockReturnValue({ phase: 'polling' })
     mocks.account.mockReset().mockReturnValue({ data: { credits: 20 } })
-    window.sessionStorage.clear()
+    mocks.subscription.mockReset().mockReturnValue({ data: undefined })
   })
 
   it('reads the status of the returned session', function run() {
@@ -62,7 +62,7 @@ describe('BillingCheckoutReturn', function billingCheckoutReturnSuite() {
 
   it('complete: shows pending-fulfillment and starts balance polling', function run() {
     mocks.status.mockReturnValue(
-      queryResult({ data: { status: 'complete', payment_status: 'paid', fulfilled: false } }),
+      queryResult({ data: { status: 'complete', payment_status: 'paid', fulfilled: false, mode: 'payment' } }),
     )
     renderReturn()
     expect(screen.getByRole('status')).toHaveTextContent(/payment received, credits on the way/i)
@@ -71,7 +71,7 @@ describe('BillingCheckoutReturn', function billingCheckoutReturnSuite() {
 
   it('complete: shows the new balance after polling sees it', function run() {
     mocks.status.mockReturnValue(
-      queryResult({ data: { status: 'complete', payment_status: 'paid', fulfilled: false } }),
+      queryResult({ data: { status: 'complete', payment_status: 'paid', fulfilled: false, mode: 'payment' } }),
     )
     mocks.polling.mockReturnValue({ phase: 'updated', credits: 20 })
     renderReturn()
@@ -80,7 +80,7 @@ describe('BillingCheckoutReturn', function billingCheckoutReturnSuite() {
 
   it('complete: refetches balances from the check-balance control after a timeout', function run() {
     mocks.status.mockReturnValue(
-      queryResult({ data: { status: 'complete', payment_status: 'paid', fulfilled: false } }),
+      queryResult({ data: { status: 'complete', payment_status: 'paid', fulfilled: false, mode: 'payment' } }),
     )
     mocks.polling.mockReturnValue({ phase: 'timed-out' })
     const { invalidate } = renderReturn()
@@ -90,7 +90,7 @@ describe('BillingCheckoutReturn', function billingCheckoutReturnSuite() {
 
   it('open: shows a start-again notice, no form and no polling', function run() {
     mocks.status.mockReturnValue(
-      queryResult({ data: { status: 'open', payment_status: 'unpaid', fulfilled: false } }),
+      queryResult({ data: { status: 'open', payment_status: 'unpaid', fulfilled: false, mode: 'payment' } }),
     )
     renderReturn()
     expect(screen.getByRole('status')).toHaveTextContent(/not completed/i)
@@ -100,7 +100,7 @@ describe('BillingCheckoutReturn', function billingCheckoutReturnSuite() {
 
   it('expired: shows an error and Start over dismisses the return', function run() {
     mocks.status.mockReturnValue(
-      queryResult({ data: { status: 'expired', payment_status: 'unpaid', fulfilled: false } }),
+      queryResult({ data: { status: 'expired', payment_status: 'unpaid', fulfilled: false, mode: 'payment' } }),
     )
     const { onDismiss } = renderReturn()
     expect(screen.getByRole('alert')).toHaveTextContent(/expired/i)
@@ -134,7 +134,7 @@ describe('BillingCheckoutReturn', function billingCheckoutReturnSuite() {
 
   it('complete + paid + fulfilled: shows credits added with the refreshed balance at once and does not poll', function run() {
     mocks.status.mockReturnValue(
-      queryResult({ data: { status: 'complete', payment_status: 'paid', fulfilled: true } }),
+      queryResult({ data: { status: 'complete', payment_status: 'paid', fulfilled: true, mode: 'payment' } }),
     )
     const { invalidate } = renderReturn()
     expect(screen.getByRole('status')).toHaveTextContent(/credits added/i)
@@ -147,7 +147,7 @@ describe('BillingCheckoutReturn', function billingCheckoutReturnSuite() {
 
   it('complete + unpaid: shows the processing message, no on-the-way text and no polling', function run() {
     mocks.status.mockReturnValue(
-      queryResult({ data: { status: 'complete', payment_status: 'unpaid', fulfilled: false } }),
+      queryResult({ data: { status: 'complete', payment_status: 'unpaid', fulfilled: false, mode: 'payment' } }),
     )
     renderReturn()
     const region = screen.getByRole('status')
@@ -159,7 +159,7 @@ describe('BillingCheckoutReturn', function billingCheckoutReturnSuite() {
 
   it('complete + paid + not fulfilled keeps polling', function run() {
     mocks.status.mockReturnValue(
-      queryResult({ data: { status: 'complete', payment_status: 'paid', fulfilled: false } }),
+      queryResult({ data: { status: 'complete', payment_status: 'paid', fulfilled: false, mode: 'payment' } }),
     )
     renderReturn()
     expect(mocks.polling).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: true }))
@@ -167,7 +167,7 @@ describe('BillingCheckoutReturn', function billingCheckoutReturnSuite() {
 
   it('Done refreshes the balance queries then dismisses the return', function run() {
     mocks.status.mockReturnValue(
-      queryResult({ data: { status: 'complete', payment_status: 'paid', fulfilled: false } }),
+      queryResult({ data: { status: 'complete', payment_status: 'paid', fulfilled: false, mode: 'payment' } }),
     )
     const { onDismiss, invalidate } = renderReturn()
     invalidate.mockClear()
@@ -184,14 +184,16 @@ describe('BillingCheckoutReturn', function billingCheckoutReturnSuite() {
   })
 
   describe('for a subscription session', function planReturnSuite() {
-    const completeUnfulfilled = { status: 'complete', payment_status: 'paid', fulfilled: false }
+    const notFulfilled = {
+      status: 'complete',
+      payment_status: 'paid',
+      fulfilled: false,
+      mode: 'subscription',
+    }
+    const fulfilled = { ...notFulfilled, fulfilled: true }
 
-    beforeEach(function rememberPlan() {
-      rememberCheckoutKind('plan')
-    })
-
-    it('polls the subscription and the balance after a complete session', function run() {
-      mocks.status.mockReturnValue(queryResult({ data: completeUnfulfilled }))
+    it('not fulfilled: polls the subscription and the balance', function run() {
+      mocks.status.mockReturnValue(queryResult({ data: notFulfilled }))
       renderReturn()
       expect(mocks.polling).toHaveBeenLastCalledWith(
         expect.objectContaining({ enabled: true, watchSubscription: true }),
@@ -199,8 +201,8 @@ describe('BillingCheckoutReturn', function billingCheckoutReturnSuite() {
       expect(screen.getByRole('status')).toHaveTextContent(/setting up your plan/i)
     })
 
-    it('shows Subscribed with credits_per_period once the plan is live', function run() {
-      mocks.status.mockReturnValue(queryResult({ data: completeUnfulfilled }))
+    it('not fulfilled: shows Subscribed with credits_per_period once polling sees the live plan', function run() {
+      mocks.status.mockReturnValue(queryResult({ data: notFulfilled }))
       mocks.polling.mockReturnValue({
         phase: 'updated',
         credits: 24,
@@ -210,8 +212,8 @@ describe('BillingCheckoutReturn', function billingCheckoutReturnSuite() {
       expect(screen.getByRole('status')).toHaveTextContent('Subscribed. 4 credits added.')
     })
 
-    it('shows the set-up message after the 30 s timeout', function run() {
-      mocks.status.mockReturnValue(queryResult({ data: completeUnfulfilled }))
+    it('not fulfilled: shows the set-up message after the 30 s timeout', function run() {
+      mocks.status.mockReturnValue(queryResult({ data: notFulfilled }))
       mocks.polling.mockReturnValue({ phase: 'timed-out' })
       renderReturn()
       expect(screen.getByRole('status')).toHaveTextContent(
@@ -219,21 +221,45 @@ describe('BillingCheckoutReturn', function billingCheckoutReturnSuite() {
       )
     })
 
-    it('does not poll while the session is still open', function run() {
+    it('fulfilled: shows Subscribed with the plan credits at once and does not poll', function run() {
+      mocks.status.mockReturnValue(queryResult({ data: fulfilled }))
+      mocks.subscription.mockReturnValue({
+        data: { subscription: { credits_per_period: 12 } },
+      })
+      const { invalidate } = renderReturn()
+      expect(screen.getByRole('status')).toHaveTextContent('Subscribed. 12 credits added.')
+      expect(mocks.polling).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: false }))
+      const keys = invalidate.mock.calls.map((call) => JSON.stringify(call[0]?.queryKey))
+      expect(keys).toContain(JSON.stringify(['payments', 'subscription']))
+    })
+
+    it('fulfilled: does not claim a credit count before the subscription is known', function run() {
+      mocks.status.mockReturnValue(queryResult({ data: fulfilled }))
+      renderReturn()
+      expect(screen.getByRole('status')).toHaveTextContent('Subscribed. Credits added.')
+      expect(screen.getByRole('status')).not.toHaveTextContent(/\b0 credits/)
+    })
+
+    it('open: does not poll', function run() {
       mocks.status.mockReturnValue(
-        queryResult({ data: { status: 'open', payment_status: 'unpaid', fulfilled: false } }),
+        queryResult({
+          data: { status: 'open', payment_status: 'unpaid', fulfilled: false, mode: 'subscription' },
+        }),
       )
       renderReturn()
       expect(mocks.polling).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: false }))
     })
+  })
 
-    it('keeps the pack behaviour when no plan checkout was remembered', function run() {
-      window.sessionStorage.clear()
-      mocks.status.mockReturnValue(queryResult({ data: completeUnfulfilled }))
-      renderReturn()
-      expect(mocks.polling).toHaveBeenLastCalledWith(
-        expect.objectContaining({ enabled: true, watchSubscription: false }),
-      )
-    })
+  it('a pack session keeps polling without watching the subscription', function run() {
+    mocks.status.mockReturnValue(
+      queryResult({
+        data: { status: 'complete', payment_status: 'paid', fulfilled: false, mode: 'payment' },
+      }),
+    )
+    renderReturn()
+    expect(mocks.polling).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enabled: true, watchSubscription: false }),
+    )
   })
 })

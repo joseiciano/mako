@@ -11,7 +11,6 @@ import { refreshBillingQueries } from '#/lib/refresh-billing-queries'
 import { getStripeLoader } from '#/lib/stripe'
 import { stripeAppearance } from '#/lib/stripe-appearance'
 import { BillingCheckoutDumb } from './billing-checkout-dumb'
-import { rememberCheckoutKind } from './billing-checkout-kind'
 import {
   checkoutReducer,
   initialCheckoutState,
@@ -72,7 +71,6 @@ export function BillingCheckout(props: BillingCheckoutProps) {
       return
     }
     startedRef.current = true
-    rememberCheckoutKind(props.kind)
     startSession()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])

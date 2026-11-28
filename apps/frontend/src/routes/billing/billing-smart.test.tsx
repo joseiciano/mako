@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { ApiError } from '#/lib/http-transport'
 import { renderToString } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -489,7 +489,7 @@ describe('billing-smart plans and subscribe flow', function billingSmartPlansSui
     render(<BillingSmart />)
 
     expect(screen.queryByRole('group', { name: 'Practice' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Subscribe' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Subscribe to / })).not.toBeInTheDocument()
   })
 
   it('shows no plan cards while the subscription state is unknown', function run() {
@@ -497,16 +497,14 @@ describe('billing-smart plans and subscribe flow', function billingSmartPlansSui
 
     render(<BillingSmart />)
 
-    expect(screen.queryByRole('button', { name: 'Subscribe' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Subscribe to / })).not.toBeInTheDocument()
   })
 
   it('opens the embedded checkout with the plan lookup key on Subscribe', function run() {
     render(<BillingSmart />)
 
     fireEvent.click(
-      within(screen.getByRole('group', { name: 'Intensive' })).getByRole('button', {
-        name: 'Subscribe',
-      }),
+      screen.getByRole('button', { name: 'Subscribe to Intensive' }),
     )
 
     expect(screen.getByTestId('billing-checkout-mock')).toHaveTextContent(
@@ -518,13 +516,11 @@ describe('billing-smart plans and subscribe flow', function billingSmartPlansSui
     render(<BillingSmart />)
 
     fireEvent.click(
-      within(screen.getByRole('group', { name: 'Practice' })).getByRole('button', {
-        name: 'Subscribe',
-      }),
+      screen.getByRole('button', { name: 'Subscribe to Practice' }),
     )
 
     expect(screen.getAllByTestId('billing-checkout-mock')).toHaveLength(1)
-    for (const button of screen.getAllByRole('button', { name: 'Subscribe' })) {
+    for (const button of screen.getAllByRole('button', { name: /^Subscribe to / })) {
       expect(button).toBeDisabled()
     }
     expect(screen.queryByRole('button', { name: 'Start purchase' })).not.toBeInTheDocument()
@@ -538,7 +534,7 @@ describe('billing-smart plans and subscribe flow', function billingSmartPlansSui
 
     expect(screen.getAllByTestId('billing-checkout-mock')).toHaveLength(1)
     expect(screen.getByTestId('billing-checkout-mock')).toHaveTextContent('Checkout pack credits_5')
-    for (const button of screen.getAllByRole('button', { name: 'Subscribe' })) {
+    for (const button of screen.getAllByRole('button', { name: /^Subscribe to / })) {
       expect(button).toBeDisabled()
     }
   })
@@ -547,23 +543,19 @@ describe('billing-smart plans and subscribe flow', function billingSmartPlansSui
     render(<BillingSmart />)
 
     fireEvent.click(
-      within(screen.getByRole('group', { name: 'Practice' })).getByRole('button', {
-        name: 'Subscribe',
-      }),
+      screen.getByRole('button', { name: 'Subscribe to Practice' }),
     )
     fireEvent.click(screen.getByRole('button', { name: 'Cancel purchase' }))
 
     expect(screen.queryByTestId('billing-checkout-mock')).not.toBeInTheDocument()
-    expect(screen.getAllByRole('button', { name: 'Subscribe' })[0]).toBeEnabled()
+    expect(screen.getAllByRole('button', { name: /^Subscribe to / })[0]).toBeEnabled()
   })
 
   it('shows "You already have a plan." with the Manage button when checkout reports a 409', function run() {
     render(<BillingSmart />)
 
     fireEvent.click(
-      within(screen.getByRole('group', { name: 'Practice' })).getByRole('button', {
-        name: 'Subscribe',
-      }),
+      screen.getByRole('button', { name: 'Subscribe to Practice' }),
     )
     fireEvent.click(screen.getByRole('button', { name: 'Simulate 409' }))
 
@@ -572,6 +564,18 @@ describe('billing-smart plans and subscribe flow', function billingSmartPlansSui
 
     fireEvent.click(screen.getByRole('button', { name: 'Manage subscription' }))
     expect(mutate).toHaveBeenCalledTimes(1)
+  })
+
+  it('refetches the subscription after a 409 so the current-plan card can replace the cards', function run() {
+    const refetch = vi.fn()
+    mockSubscriptionQuery({ data: { subscription: null }, refetch })
+    render(<BillingSmart />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Subscribe to Practice' }))
+    expect(refetch).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Simulate 409' }))
+
+    expect(refetch).toHaveBeenCalledTimes(1)
   })
 
   it('opens the portal from the 409 notice through the same https-guarded handler', function run() {
@@ -583,9 +587,7 @@ describe('billing-smart plans and subscribe flow', function billingSmartPlansSui
     render(<BillingSmart />)
 
     fireEvent.click(
-      within(screen.getByRole('group', { name: 'Practice' })).getByRole('button', {
-        name: 'Subscribe',
-      }),
+      screen.getByRole('button', { name: 'Subscribe to Practice' }),
     )
     fireEvent.click(screen.getByRole('button', { name: 'Simulate 409' }))
     fireEvent.click(screen.getByRole('button', { name: 'Manage subscription' }))
@@ -599,15 +601,11 @@ describe('billing-smart plans and subscribe flow', function billingSmartPlansSui
     render(<BillingSmart />)
 
     fireEvent.click(
-      within(screen.getByRole('group', { name: 'Practice' })).getByRole('button', {
-        name: 'Subscribe',
-      }),
+      screen.getByRole('button', { name: 'Subscribe to Practice' }),
     )
     fireEvent.click(screen.getByRole('button', { name: 'Simulate 409' }))
     fireEvent.click(
-      within(screen.getByRole('group', { name: 'Practice' })).getByRole('button', {
-        name: 'Subscribe',
-      }),
+      screen.getByRole('button', { name: 'Subscribe to Practice' }),
     )
 
     expect(screen.queryByText('You already have a plan.')).not.toBeInTheDocument()
