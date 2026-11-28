@@ -23,6 +23,13 @@ export class CatalogPriceMissingError extends Error {
   }
 }
 
+export class StripeCustomerUserNotFoundError extends Error {
+  constructor(readonly userId: string) {
+    super(`No active user exists for id "${userId}", so no Stripe Customer can be linked.`)
+    this.name = 'StripeCustomerUserNotFoundError'
+  }
+}
+
 export class PaymentValidationError extends Error {
   constructor(message: string) {
     super(message)
