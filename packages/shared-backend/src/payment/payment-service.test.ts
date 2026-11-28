@@ -7,7 +7,9 @@ import {
   PaymentUnauthorizedError,
   PaymentWebhookSignatureError,
 } from './types'
-import type { CreditService } from '../credit/credit-service'
+import { CreditService } from '../credit/credit-service'
+import { CreditRepository } from '../credit/credit-repository'
+import type { QueryResult, SqlQuery, SqlQueryExecutor } from '../index'
 import type { Stripe } from 'stripe'
 
 function createMockStripe(overrides: Partial<Stripe> = {}): Stripe {
@@ -107,8 +109,61 @@ describe('PaymentService', function paymentServiceSuite() {
         userId: 'user-123',
         amount: 2500,
         creditsGranted: 5,
+        stripeSourceId: 'pi_1',
+        sourceType: 'payment_intent',
         stripePaymentIntentId: 'pi_1',
       })
+    })
+
+    it('legacy payment_intent.succeeded grants once and a replayed event adds no credits', async function testLegacyReplayGrantsOnce() {
+      const seenSources = new Set<string>()
+      let balance = 0
+      const queryExecutor: SqlQueryExecutor = {
+        async query<Row>(query: SqlQuery): Promise<QueryResult<Row>> {
+          if (query.text.includes('INSERT INTO credit_transactions')) {
+            const sourceId = String(query.values[2])
+            if (seenSources.has(sourceId)) {
+              return { rows: [], rowCount: 0 } as QueryResult<Row>
+            }
+            seenSources.add(sourceId)
+            return {
+              rows: [{
+                id: query.values[0],
+                user_id: query.values[1],
+                amount: query.values[5],
+                credits_granted: query.values[6],
+                status: 'succeeded',
+                created_at: '2026-01-01T00:00:00.000Z',
+              }],
+              rowCount: 1,
+            } as QueryResult<Row>
+          }
+          if (query.text.includes('SET credits = credits + $2')) {
+            balance += Number(query.values[1])
+            return { rows: [{ id: query.values[0], credits: balance }], rowCount: 1 } as QueryResult<Row>
+          }
+          return { rows: [], rowCount: 0 } as QueryResult<Row>
+        },
+      }
+      const creditService = new CreditService(new CreditRepository(queryExecutor), queryExecutor)
+      const stripe = createMockStripe()
+      const service = new PaymentService(stripe, creditService, CREDIT_PACKAGES, noopLogger)
+      const event = {
+        type: 'payment_intent.succeeded',
+        data: {
+          object: {
+            id: 'pi_replay',
+            amount_received: 2500,
+            metadata: { package_id: 'credits_5', user_id: 'user-123' },
+          },
+        },
+      }
+      vi.mocked(stripe.webhooks.constructEventAsync).mockResolvedValue(event as unknown as Stripe.Event)
+
+      await service.handleWebhook('raw-body', 'sig', 'whsec')
+      await service.handleWebhook('raw-body', 'sig', 'whsec')
+
+      expect(balance).toBe(5)
     })
 
     it('idempotent duplicate does not rethrow and does not double-grant', async function testIdempotentDuplicate() {

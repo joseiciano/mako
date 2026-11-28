@@ -94,17 +94,18 @@ export class CreditRepository {
           INSERT INTO credit_transactions (
             id,
             user_id,
+            stripe_source_id,
+            source_type,
             stripe_payment_intent_id,
             amount,
             credits_granted,
             status,
             created_at
-          ) VALUES ($1, $2, $3, $4, $5, 'succeeded', $6)
-          ON CONFLICT (stripe_payment_intent_id) DO NOTHING
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'succeeded', $8)
+          ON CONFLICT (stripe_source_id) DO NOTHING
           RETURNING
             id,
             user_id,
-            stripe_payment_intent_id,
             amount,
             credits_granted,
             status,
@@ -113,7 +114,9 @@ export class CreditRepository {
         [
           input.transactionId,
           input.userId,
-          input.stripePaymentIntentId,
+          input.stripeSourceId,
+          input.sourceType,
+          input.stripePaymentIntentId ?? null,
           input.amount,
           input.creditsGranted,
           createdAt,
@@ -152,7 +155,6 @@ export class CreditRepository {
           SELECT
             id,
             user_id,
-            stripe_payment_intent_id,
             amount,
             credits_granted,
             status,

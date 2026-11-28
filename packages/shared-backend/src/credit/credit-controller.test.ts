@@ -26,7 +26,6 @@ const seededTransactionRows: CreditTransactionRow[] = [
   {
     id: '33333333-3333-4333-8333-333333333333',
     user_id: authenticatedSession.userId,
-    stripe_payment_intent_id: 'pi_333',
     amount: 1500,
     credits_granted: 150,
     status: 'succeeded',
@@ -35,7 +34,6 @@ const seededTransactionRows: CreditTransactionRow[] = [
   {
     id: '22222222-2222-4222-8222-222222222222',
     user_id: authenticatedSession.userId,
-    stripe_payment_intent_id: 'pi_222',
     amount: 500,
     credits_granted: 50,
     status: 'succeeded',
@@ -44,7 +42,6 @@ const seededTransactionRows: CreditTransactionRow[] = [
   {
     id: '11111111-1111-4111-8111-111111111111',
     user_id: authenticatedSession.userId,
-    stripe_payment_intent_id: 'pi_111',
     amount: 1000,
     credits_granted: 100,
     status: 'pending',
@@ -53,7 +50,6 @@ const seededTransactionRows: CreditTransactionRow[] = [
   {
     id: '44444444-4444-4444-8444-444444444444',
     user_id: otherUserId,
-    stripe_payment_intent_id: 'pi_444',
     amount: 999,
     credits_granted: 99,
     status: 'succeeded',

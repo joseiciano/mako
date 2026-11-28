@@ -10,7 +10,6 @@ export const creditTransactionStatusSchema = z.string().trim().min(1)
 export const creditTransactionRowSchema = z.object({
   id: z.string(),
   user_id: z.string(),
-  stripe_payment_intent_id: z.string().min(1),
   amount: z.number().int().nonnegative(),
   credits_granted: z.number().int().nonnegative(),
   status: creditTransactionStatusSchema,
@@ -46,18 +45,25 @@ export type CreditTransaction = {
   createdAt: string
 }
 
+export const creditSourceTypeSchema = z.enum(['payment_intent', 'checkout_session', 'invoice'])
+export type CreditSourceType = z.infer<typeof creditSourceTypeSchema>
+
 export type GrantCreditsInput = {
   userId: string
   amount: number
   creditsGranted: number
-  stripePaymentIntentId: string
+  stripeSourceId: string
+  sourceType: CreditSourceType
+  stripePaymentIntentId?: string
 }
 
 export const grantCreditsInputSchema = z.object({
   userId: creditUserIdSchema,
   amount: positiveIntegerSchema,
   creditsGranted: positiveIntegerSchema,
-  stripePaymentIntentId: z.string().trim().min(1),
+  stripeSourceId: z.string().trim().min(1),
+  sourceType: creditSourceTypeSchema,
+  stripePaymentIntentId: z.string().trim().min(1).optional(),
 })
 
 export type GrantCreditsResult = {
@@ -120,7 +126,7 @@ export class CreditInsufficientBalanceError extends Error {
 }
 
 export class CreditIdempotencyConflictError extends Error {
-  constructor(message = 'Credit grant already exists for this payment intent.') {
+  constructor(message = 'Credit grant already exists for this Stripe source.') {
     super(message)
     this.name = 'CreditIdempotencyConflictError'
   }

@@ -106,6 +106,8 @@ export class PaymentService {
         userId,
         amount: paymentIntent.amount_received,
         creditsGranted: pkg.credits_granted,
+        stripeSourceId: stripePaymentIntentId,
+        sourceType: 'payment_intent',
         stripePaymentIntentId,
       })
       this.logger.info('payment_intent.succeeded.credits_granted', { stripePaymentIntentId, userId, creditsGranted: pkg.credits_granted })

@@ -175,7 +175,8 @@ describe('CreditRepository', function creditRepositorySuite() {
     const result = await repository.insertCreditTransaction(queryExecutor, {
       transactionId: '11111111-1111-4111-8111-111111111111',
       userId: '22222222-2222-4222-8222-222222222222',
-      stripePaymentIntentId: 'pi_123',
+      stripeSourceId: 'pi_123',
+      sourceType: 'payment_intent',
       amount: 0,
       creditsGranted: 0,
     })
@@ -194,10 +195,61 @@ describe('CreditRepository', function creditRepositorySuite() {
       '11111111-1111-4111-8111-111111111111',
       '22222222-2222-4222-8222-222222222222',
       'pi_123',
+      'payment_intent',
+      null,
       0,
       0,
       expect.any(String),
     ])
+  })
+
+  it('inserts idempotently on stripe_source_id and stores the payment intent id when given', async function testInsertConflictsOnSourceId() {
+    const queryExecutor = createMockQueryExecutor(function handleQuery() {
+      return { rows: [], rowCount: 0 }
+    })
+    const repository = new CreditRepository(queryExecutor)
+
+    const result = await repository.insertCreditTransaction(queryExecutor, {
+      transactionId: '11111111-1111-4111-8111-111111111111',
+      userId: '22222222-2222-4222-8222-222222222222',
+      stripeSourceId: 'cs_test_1',
+      sourceType: 'checkout_session',
+      stripePaymentIntentId: 'pi_from_session',
+      amount: 2500,
+      creditsGranted: 5,
+    })
+
+    expect(result).toBeNull()
+    expect(queryExecutor.queries[0]?.text).toContain('ON CONFLICT (stripe_source_id) DO NOTHING')
+    expect(queryExecutor.queries[0]?.values.slice(2, 5)).toEqual([
+      'cs_test_1',
+      'checkout_session',
+      'pi_from_session',
+    ])
+  })
+
+  it('selects history without depending on the nullable payment intent column', async function testHistoryIgnoresPaymentIntentColumn() {
+    const queryExecutor = createMockQueryExecutor(function handleQuery() {
+      return {
+        rows: [
+          {
+            id: '11111111-1111-4111-8111-111111111111',
+            user_id: '22222222-2222-4222-8222-222222222222',
+            amount: 2500,
+            credits_granted: 5,
+            status: 'succeeded',
+            created_at: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+        rowCount: 1,
+      }
+    })
+    const repository = new CreditRepository(queryExecutor)
+
+    const result = await repository.getTransactionHistory({ userId: '22222222-2222-4222-8222-222222222222' })
+
+    expect(result).toHaveLength(1)
+    expect(queryExecutor.queries[0]?.text).not.toContain('stripe_payment_intent_id')
   })
 
   it('inserts credit transactions with an explicit created_at for NOT NULL column without default', async function testInsertProvidesCreatedAt() {
@@ -222,7 +274,8 @@ describe('CreditRepository', function creditRepositorySuite() {
     await repository.insertCreditTransaction(queryExecutor, {
       transactionId: '11111111-1111-4111-8111-111111111111',
       userId: '22222222-2222-4222-8222-222222222222',
-      stripePaymentIntentId: 'pi_123',
+      stripeSourceId: 'pi_123',
+      sourceType: 'payment_intent',
       amount: 0,
       creditsGranted: 0,
     })
@@ -233,8 +286,8 @@ describe('CreditRepository', function creditRepositorySuite() {
       insertText.indexOf(') VALUES'),
     )
     expect(insertColumns).toContain('created_at')
-    expect(queryExecutor.queries[0]?.values).toHaveLength(6)
-    expect(typeof queryExecutor.queries[0]?.values[5]).toBe('string')
+    expect(queryExecutor.queries[0]?.values).toHaveLength(8)
+    expect(typeof queryExecutor.queries[0]?.values[7]).toBe('string')
   })
 
   it('counts history against unquoted lowercase credit_transactions', async function testCountUsesUnquotedTableName() {
