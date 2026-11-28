@@ -107,14 +107,16 @@ export class CheckoutService {
       throw new CheckoutSessionNotFoundError()
     }
     const status = session.status ?? 'open'
-    // The webhook records the grant under the session id, so a ledger row means
-    // credits are already in the balance. Only a paid, complete session can have one.
-    // Subscription sessions never have one: credits come from the paid invoice.
+    const mode = session.mode === 'subscription' ? 'subscription' : 'payment'
+    const isPaidAndComplete = status === 'complete' && session.payment_status === 'paid'
+    // A pack grant is recorded under the session id; a plan's first grant is
+    // recorded under the paid invoice id (null until the invoice exists).
+    const sourceId = mode === 'subscription' ? readInvoiceId(session.invoice) : session.id
     const fulfilled =
-      session.mode === 'payment' && status === 'complete' && session.payment_status === 'paid'
-        ? await this.credits.hasTransactionForSource(session.id)
+      (mode === 'subscription' || session.mode === 'payment') && isPaidAndComplete && sourceId
+        ? await this.credits.hasTransactionForSource(sourceId)
         : false
-    return { status, payment_status: session.payment_status, fulfilled }
+    return { status, payment_status: session.payment_status, fulfilled, mode }
   }
 
   private async createSession(userId: string, lookupKey: string): Promise<CreateCheckoutSessionResponse> {
@@ -159,4 +161,11 @@ export class CheckoutService {
 
 function isStripeResourceMissing(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === 'resource_missing'
+}
+
+function readInvoiceId(invoice: Stripe.Checkout.Session['invoice']): string | undefined {
+  if (!invoice) {
+    return undefined
+  }
+  return typeof invoice === 'string' ? invoice : invoice.id
 }

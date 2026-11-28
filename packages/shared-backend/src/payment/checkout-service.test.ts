@@ -221,7 +221,7 @@ describe('CheckoutService.getCheckoutSessionStatus', function statusSuite() {
 
     const result = await service.getCheckoutSessionStatus(userId, 'cs_test_1')
 
-    expect(result).toEqual({ status: 'complete', payment_status: 'paid', fulfilled: false })
+    expect(result).toEqual({ status: 'complete', payment_status: 'paid', fulfilled: false, mode: 'payment' })
     expect(retrieve).toHaveBeenCalledWith('cs_test_1')
   })
 
@@ -243,22 +243,72 @@ describe('CheckoutService.getCheckoutSessionStatus', function statusSuite() {
     expect(hasTransactionForSource).toHaveBeenCalledWith('cs_test_1')
   })
 
-  it('keeps fulfilled false for a paid subscription-mode session without a ledger lookup', async function testSubscriptionStatus() {
-    const { service, hasTransactionForSource } = setup({
-      retrieveImpl: async () => ({
+  describe('subscription-mode sessions', function subscriptionModeSuite() {
+    function subscriptionSession(invoice: unknown) {
+      return async () => ({
         id: 'cs_test_1',
         client_reference_id: userId,
         status: 'complete',
         payment_status: 'paid',
         mode: 'subscription',
-      }),
+        invoice,
+      })
+    }
+
+    it('reports mode and looks the ledger up by the invoice id given as a string', async function testInvoiceString() {
+      const { service, hasTransactionForSource } = setup({ retrieveImpl: subscriptionSession('in_test_1') })
+      hasTransactionForSource.mockResolvedValue(true)
+
+      const result = await service.getCheckoutSessionStatus(userId, 'cs_test_1')
+
+      expect(result).toEqual({ status: 'complete', payment_status: 'paid', fulfilled: true, mode: 'subscription' })
+      expect(hasTransactionForSource).toHaveBeenCalledWith('in_test_1')
+      expect(hasTransactionForSource).not.toHaveBeenCalledWith('cs_test_1')
     })
-    hasTransactionForSource.mockResolvedValue(true)
 
-    const result = await service.getCheckoutSessionStatus(userId, 'cs_test_1')
+    it('reads the invoice id from an expanded invoice object', async function testInvoiceObject() {
+      const { service, hasTransactionForSource } = setup({ retrieveImpl: subscriptionSession({ id: 'in_test_2' }) })
+      hasTransactionForSource.mockResolvedValue(true)
 
-    expect(result).toEqual({ status: 'complete', payment_status: 'paid', fulfilled: false })
-    expect(hasTransactionForSource).not.toHaveBeenCalled()
+      const result = await service.getCheckoutSessionStatus(userId, 'cs_test_1')
+
+      expect(result.fulfilled).toBe(true)
+      expect(hasTransactionForSource).toHaveBeenCalledWith('in_test_2')
+    })
+
+    it('is not fulfilled while the invoice has no ledger row', async function testNoRow() {
+      const { service, hasTransactionForSource } = setup({ retrieveImpl: subscriptionSession('in_test_1') })
+      hasTransactionForSource.mockResolvedValue(false)
+
+      const result = await service.getCheckoutSessionStatus(userId, 'cs_test_1')
+
+      expect(result.fulfilled).toBe(false)
+    })
+
+    it('is not fulfilled and does no ledger lookup when the invoice is null', async function testInvoiceNull() {
+      const { service, hasTransactionForSource } = setup({ retrieveImpl: subscriptionSession(null) })
+
+      const result = await service.getCheckoutSessionStatus(userId, 'cs_test_1')
+
+      expect(result).toEqual({ status: 'complete', payment_status: 'paid', fulfilled: false, mode: 'subscription' })
+      expect(hasTransactionForSource).not.toHaveBeenCalled()
+    })
+
+    it('does no ledger lookup for another user\'s subscription session', async function testOwnerFirst() {
+      const { service, hasTransactionForSource } = setup({
+        retrieveImpl: async () => ({
+          id: 'cs_test_1',
+          client_reference_id: 'user-2',
+          status: 'complete',
+          payment_status: 'paid',
+          mode: 'subscription',
+          invoice: 'in_test_1',
+        }),
+      })
+
+      await expect(service.getCheckoutSessionStatus(userId, 'cs_test_1')).rejects.toThrow()
+      expect(hasTransactionForSource).not.toHaveBeenCalled()
+    })
   })
 
   it('does not query credits for sessions that are not complete and paid', async function testNoLookup() {
@@ -273,7 +323,7 @@ describe('CheckoutService.getCheckoutSessionStatus', function statusSuite() {
 
     const result = await service.getCheckoutSessionStatus(userId, 'cs_test_1')
 
-    expect(result).toEqual({ status: 'complete', payment_status: 'unpaid', fulfilled: false })
+    expect(result).toEqual({ status: 'complete', payment_status: 'unpaid', fulfilled: false, mode: 'payment' })
     expect(hasTransactionForSource).not.toHaveBeenCalled()
   })
 

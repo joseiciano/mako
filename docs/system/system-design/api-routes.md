@@ -170,9 +170,10 @@ Shapes:
 - **`GET /api/payments/checkout-session/:id`**
   - **Description**: Returns the status of one of the authenticated user's Checkout Sessions, for the `/billing?session_id=` return flow. Authenticated route.
   - **Request Body**: None
-  - **Response Body**: `{ status: "open" | "complete" | "expired", payment_status: "paid" | "unpaid" | "no_payment_required", fulfilled: boolean }`
+  - **Response Body**: `{ status: "open" | "complete" | "expired", payment_status: "paid" | "unpaid" | "no_payment_required", fulfilled: boolean, mode: "payment" | "subscription" }`
   - **Behavior Rules**:
     - `fulfilled` is true when `credit_transactions` has a row whose `stripe_source_id` is the session id, meaning the webhook already granted the credits. It is read-only and only looked up for a `complete` and `paid` session; otherwise it is false.
+    - `mode` is the Checkout Session mode. For a `subscription` session, `fulfilled` is true when `credit_transactions` has a row whose `stripe_source_id` is the session's `invoice` id (the first paid invoice grants the plan credits). It is false while `invoice` is null.
     - A malformed id, a missing session, or another user's session returns 404.
   - **Query Params**: None
 
