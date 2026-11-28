@@ -1,11 +1,14 @@
 import { fireEvent, render, screen } from '@testing-library/react'
+import { ApiError } from '#/lib/http-transport'
 import { renderToString } from 'react-dom/server'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BillingSmart } from './billing-smart'
 
 const {
   useAccountMock,
   useCreditPackagesMock,
+  useSubscriptionMock,
+  useCreatePortalSessionMock,
   useTransactionHistoryMock,
   BillingCheckoutMock,
   BillingCheckoutReturnMock,
@@ -13,6 +16,8 @@ const {
   return {
     useAccountMock: vi.fn(),
     useCreditPackagesMock: vi.fn(),
+    useSubscriptionMock: vi.fn(),
+    useCreatePortalSessionMock: vi.fn(),
     useTransactionHistoryMock: vi.fn(),
     BillingCheckoutMock: vi.fn(),
     BillingCheckoutReturnMock: vi.fn(),
@@ -28,6 +33,8 @@ vi.mock('#/hooks/use-account', function mockUseAccountModule() {
 vi.mock('#/hooks/use-payments', function mockUsePaymentsModule() {
   return {
     useCreditPackages: useCreditPackagesMock,
+    useSubscription: useSubscriptionMock,
+    useCreatePortalSession: useCreatePortalSessionMock,
   }
 })
 
@@ -53,6 +60,8 @@ describe('billing-smart query state orchestration', function billingSmartSuite()
   beforeEach(function resetMocks() {
     useAccountMock.mockReset()
     useCreditPackagesMock.mockReset()
+    useSubscriptionMock.mockReset()
+    useCreatePortalSessionMock.mockReset()
     useTransactionHistoryMock.mockReset()
     BillingCheckoutMock.mockReset()
     BillingCheckoutReturnMock.mockReset()
@@ -83,6 +92,8 @@ describe('billing-smart query state orchestration', function billingSmartSuite()
     mockTransactionHistoryQuery({
       data: { transactions: [], total: 0 },
     })
+    mockSubscriptionQuery({ data: { subscription: null } })
+    mockPortalMutation({})
   })
 
   it('renders loading state while account query is pending', function run() {
@@ -416,6 +427,180 @@ describe('billing-smart query state orchestration', function billingSmartSuite()
     expect(retryButton).toBeDisabled()
   })
 })
+
+describe('billing-smart subscription wiring', function billingSmartSubscriptionSuite() {
+  const assignMock = vi.fn()
+
+  beforeEach(function setUp() {
+    assignMock.mockReset()
+    vi.stubGlobal('location', { ...window.location, assign: assignMock })
+    useAccountMock.mockReset()
+    useCreditPackagesMock.mockReset()
+    useTransactionHistoryMock.mockReset()
+    useSubscriptionMock.mockReset()
+    useCreatePortalSessionMock.mockReset()
+    mockAccountQuery({ data: createAccountFixture() })
+    mockPackageQuery({ data: { packages: packagesFixture() } })
+    mockTransactionHistoryQuery({ data: { transactions: [], total: 0 } })
+    mockPortalMutation({})
+  })
+
+  afterEach(function tearDown() {
+    vi.unstubAllGlobals()
+  })
+
+  it('shows the current-plan card for a subscriber', function run() {
+    mockSubscriptionQuery({ data: { subscription: subscriptionFixture() } })
+
+    render(<BillingSmart />)
+
+    const card = screen.getByRole('region', { name: 'Current plan' })
+    expect(card).toHaveTextContent('Intensive')
+    expect(card).toHaveTextContent('12 credits per month')
+  })
+
+  it('shows no card for a non-subscriber', function run() {
+    mockSubscriptionQuery({ data: { subscription: null } })
+
+    render(<BillingSmart />)
+
+    expect(screen.queryByRole('region', { name: 'Current plan' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Manage subscription' })).not.toBeInTheDocument()
+  })
+
+  it('shows a loading status while the subscription loads', function run() {
+    mockSubscriptionQuery({ isPending: true })
+
+    render(<BillingSmart />)
+
+    expect(screen.getByRole('status', { name: 'Loading your plan' })).toBeInTheDocument()
+  })
+
+  it('shows the subscription error and retries it', function run() {
+    const refetch = vi.fn()
+    mockSubscriptionQuery({
+      isError: true,
+      error: new Error('Unable to load your subscription.'),
+      refetch,
+    })
+
+    render(<BillingSmart />)
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Unable to load your subscription.')
+    fireEvent.click(screen.getByRole('button', { name: 'Retry plan' }))
+    expect(refetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends the user to the portal URL after a successful Manage click', function run() {
+    const mutate = vi.fn(function mutateImpl(_variables: unknown, options?: { onSuccess?: (data: { url: string }) => void }) {
+      options?.onSuccess?.({ url: 'https://billing.stripe.com/p/session/abc' })
+    })
+    mockSubscriptionQuery({ data: { subscription: subscriptionFixture() } })
+    mockPortalMutation({ mutate })
+
+    render(<BillingSmart />)
+    fireEvent.click(screen.getByRole('button', { name: 'Manage subscription' }))
+
+    expect(mutate).toHaveBeenCalledTimes(1)
+    expect(assignMock).toHaveBeenCalledWith('https://billing.stripe.com/p/session/abc')
+  })
+
+  it('does not redirect before the portal session resolves', function run() {
+    mockSubscriptionQuery({ data: { subscription: subscriptionFixture() } })
+    mockPortalMutation({ mutate: vi.fn() })
+
+    render(<BillingSmart />)
+    fireEvent.click(screen.getByRole('button', { name: 'Manage subscription' }))
+
+    expect(assignMock).not.toHaveBeenCalled()
+  })
+
+  it('disables the button while the portal request is pending', function run() {
+    mockSubscriptionQuery({ data: { subscription: subscriptionFixture() } })
+    mockPortalMutation({ isPending: true })
+
+    render(<BillingSmart />)
+
+    expect(screen.getByRole('button', { name: 'Opening...' })).toBeDisabled()
+  })
+
+  it('explains a 409 as a missing billing account', function run() {
+    mockSubscriptionQuery({ data: { subscription: subscriptionFixture() } })
+    mockPortalMutation({ error: new ApiError('No customer.', 409) })
+
+    render(<BillingSmart />)
+
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'We could not find a billing account for you yet. Contact support if this keeps happening.',
+    )
+    expect(screen.getByRole('button', { name: 'Manage subscription' })).toBeEnabled()
+  })
+
+  it('shows a friendly retry message for a 500', function run() {
+    mockSubscriptionQuery({ data: { subscription: subscriptionFixture() } })
+    mockPortalMutation({ error: new ApiError('Internal error', 500) })
+
+    render(<BillingSmart />)
+
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'We could not open subscription management. Try again in a moment.',
+    )
+    expect(screen.getByRole('button', { name: 'Manage subscription' })).toBeEnabled()
+  })
+
+  it('refetches the account on return when a cached copy is already shown', function run() {
+    const refetch = vi.fn()
+    mockAccountQuery({ data: createAccountFixture(), refetch, isFetching: false })
+    mockSubscriptionQuery({ data: { subscription: subscriptionFixture() } })
+
+    render(<BillingSmart />)
+
+    expect(refetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not refetch the account twice while it is already loading', function run() {
+    const refetch = vi.fn()
+    mockAccountQuery({ isPending: true, refetch })
+
+    render(<BillingSmart />)
+
+    expect(refetch).not.toHaveBeenCalled()
+  })
+})
+
+function mockSubscriptionQuery(overrides: Record<string, unknown>) {
+  useSubscriptionMock.mockReturnValue({
+    data: undefined,
+    isPending: false,
+    isError: false,
+    error: null,
+    refetch: vi.fn(),
+    isFetching: false,
+    ...overrides,
+  })
+}
+
+function mockPortalMutation(overrides: Record<string, unknown>) {
+  useCreatePortalSessionMock.mockReturnValue({
+    mutate: vi.fn(),
+    isPending: false,
+    error: null,
+    ...overrides,
+  })
+}
+
+function subscriptionFixture(overrides: Record<string, unknown> = {}) {
+  return {
+    lookup_key: 'mako_plan_intensive_monthly',
+    display_name: 'Intensive',
+    status: 'active',
+    current_period_end: '2026-12-15T00:00:00.000Z',
+    cancel_at_period_end: false,
+    scheduled_lookup_key: null,
+    credits_per_period: 12,
+    ...overrides,
+  }
+}
 
 function mockAccountQuery(overrides: Record<string, unknown>) {
   useAccountMock.mockReturnValue({

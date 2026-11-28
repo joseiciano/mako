@@ -1,12 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import type { CreditPackage } from '@mako/shared'
 import { useAccount } from '#/hooks/use-account'
-import { useCreditPackages } from '#/hooks/use-payments'
+import {
+  useCreatePortalSession,
+  useCreditPackages,
+  useSubscription,
+} from '#/hooks/use-payments'
 import { useTransactionHistory } from '#/hooks/use-transaction-history'
 import { formatCentsToUsd } from '#/lib/format-currency'
 import { BillingCheckoutReturn } from './billing-checkout-return-smart'
 import { BillingCheckout } from './billing-checkout-smart'
 import { BillingDumb } from './billing-dumb'
+import { describePortalError } from './billing-portal-error'
 
 export type BillingSmartProps = {
   /** Checkout Session id from `?session_id=` after a Stripe redirect. */
@@ -19,6 +24,8 @@ export function BillingSmart(props: BillingSmartProps) {
   const accountQuery = useAccount()
   const packagesQuery = useCreditPackages()
   const transactionsQuery = useTransactionHistory()
+  const subscriptionQuery = useSubscription()
+  const portalSession = useCreatePortalSession()
   const [selectedPackageId, setSelectedPackageId] = useState<string>()
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false)
   // Kept in state so the return view survives the parameter being removed.
@@ -31,6 +38,15 @@ export function BillingSmart(props: BillingSmartProps) {
     }
     returnHandledRef.current = true
     props.onReturnHandled?.()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Coming back from the portal can show a cached account. Refetch it unless
+  // a request is already in flight (a cold load or a stale cache).
+  useEffect(function refreshAccountOnReturn() {
+    if (accountQuery.data && !accountQuery.isFetching) {
+      void accountQuery.refetch()
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -53,6 +69,14 @@ export function BillingSmart(props: BillingSmartProps) {
 
   if (!account) {
     return <BillingDumb state="error" errorMessage="Unable to load billing balances." />
+  }
+
+  function handleManageSubscription() {
+    portalSession.mutate(undefined, {
+      onSuccess: function openPortal(session) {
+        window.location.assign(session.url)
+      },
+    })
   }
 
   function handleSelectPackage(packageId: string) {
@@ -90,6 +114,16 @@ export function BillingSmart(props: BillingSmartProps) {
       selectedPackageId={selectedPackageId}
       onSelectPackage={handleSelectPackage}
       onPurchase={handlePurchase}
+      subscription={subscriptionQuery.data?.subscription}
+      subscriptionLoading={subscriptionQuery.isPending}
+      subscriptionError={
+        subscriptionQuery.isError ? subscriptionQuery.error.message : undefined
+      }
+      isRetryingSubscription={subscriptionQuery.isFetching}
+      onRetrySubscription={subscriptionQuery.refetch}
+      onManageSubscription={handleManageSubscription}
+      isManagingSubscription={portalSession.isPending}
+      manageSubscriptionError={describePortalError(portalSession.error)}
       transactions={transactionsQuery.data?.transactions}
       transactionsTotal={transactionsQuery.data?.total}
       transactionsLoading={transactionsQuery.isPending}
