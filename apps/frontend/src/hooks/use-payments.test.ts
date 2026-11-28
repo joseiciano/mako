@@ -4,13 +4,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import React from 'react'
 import {
   createCheckoutSession,
-  createPaymentIntent,
   creditPackagesQueryKey,
   fetchCheckoutSessionStatus,
   fetchCreditPackages,
   useCheckoutSessionStatus,
   useCreateCheckoutSession,
-  useCreatePaymentIntent,
   useCreditPackages,
 } from './use-payments'
 import { readHeader } from './test-utils/read-header'
@@ -105,106 +103,6 @@ describe('use-payments data layer', function usePaymentsSuite() {
         },
       ),
     ).rejects.toThrow()
-  })
-
-  it('submits selected package_id via POST create-intent and parses client_secret', async function run() {
-    vi.stubEnv('VITE_API_BASE_URL', '')
-    vi.stubEnv('VITE_AUTH_BASE_URL', 'https://api.test.local/api/auth')
-
-    const result = await createPaymentIntent(
-      { package_id: 'credits_10' },
-      async function mockFetch(input, init) {
-        expect(input).toBe('https://api.test.local/api/payments/create-intent')
-        expect(init?.method).toBe('POST')
-        expect(readHeader(init?.headers, 'content-type')).toBe('application/json')
-        expect(readHeader(init?.headers, 'x-user-id')).toBe(
-          '11111111-1111-4111-8111-111111111111',
-        )
-
-        const body = JSON.parse((init?.body as string) ?? '{}')
-        expect(body).toEqual({ package_id: 'credits_10' })
-        expect(body).not.toHaveProperty('amount')
-        expect(body).not.toHaveProperty('credits_granted')
-
-        return new Response(JSON.stringify({ client_secret: 'pi_123_secret' }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        })
-      },
-    )
-
-    expect(result).toEqual({ client_secret: 'pi_123_secret' })
-  })
-
-  it('does not send payment amounts derived client-side', async function run() {
-    const fetchSpy = vi.fn(async function mockFetch() {
-      return new Response(JSON.stringify({ client_secret: 'pi_secret' }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      })
-    })
-
-    await createPaymentIntent({ package_id: 'credits_5' }, fetchSpy)
-
-    const [url, init] = fetchSpy.mock.calls[0] as unknown as [
-      RequestInfo | URL,
-      RequestInit,
-    ]
-    const body = JSON.parse((init.body as string) ?? '{}')
-    expect(body).toEqual({ package_id: 'credits_5' })
-    expect(String(url)).toContain('/api/payments/create-intent')
-  })
-
-  it('rejects missing package_id before calling fetch', async function run() {
-    const fetchSpy = vi.fn()
-
-    await expect(
-      createPaymentIntent(
-        { package_id: '' },
-        fetchSpy,
-      ),
-    ).rejects.toThrow()
-
-    expect(fetchSpy).not.toHaveBeenCalled()
-  })
-
-  it('surfaces backend error message for failed create-intent requests', async function run() {
-    await expect(
-      createPaymentIntent(
-        { package_id: 'unknown' },
-        async function mockFetch() {
-          return new Response(JSON.stringify({ error: 'Unknown credit package.' }), {
-            status: 400,
-            headers: { 'content-type': 'application/json' },
-          })
-        },
-      ),
-    ).rejects.toThrow('Unknown credit package.')
-  })
-
-  it('keeps create-intent mutation in success state after accepted submission', async function run() {
-    const queryClient = createTestQueryClient()
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async function mockFetch() {
-        return new Response(JSON.stringify({ client_secret: 'pi_ok' }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        })
-      }),
-    )
-
-    const { result } = renderHook(() => useCreatePaymentIntent(), {
-      wrapper: createWrapper(queryClient),
-    })
-
-    result.current.mutate({ package_id: 'credits_10' })
-
-    await waitFor(function waitForMutation() {
-      expect(result.current.isSuccess).toBe(true)
-    })
-
-    expect(result.current.data).toEqual({ client_secret: 'pi_ok' })
   })
 
   it('renders packages into query result for the consumer', async function run() {

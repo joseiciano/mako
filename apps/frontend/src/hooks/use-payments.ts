@@ -2,16 +2,12 @@ import type {
   CheckoutSessionStatusResponse,
   CreateCheckoutSessionRequest,
   CreateCheckoutSessionResponse,
-  CreatePaymentIntentRequest,
-  CreatePaymentIntentResponse,
   CreditPackageListResponse,
 } from '@mako/shared'
 import {
   checkoutSessionStatusResponseSchema,
   createCheckoutSessionRequestSchema,
   createCheckoutSessionResponseSchema,
-  createPaymentIntentRequestSchema,
-  createPaymentIntentResponseSchema,
   creditPackageListResponseSchema,
 } from '@mako/shared'
 import {
@@ -74,18 +70,6 @@ export function useCheckoutSessionStatus(
   })
 }
 
-export function useCreatePaymentIntent(): UseMutationResult<
-  CreatePaymentIntentResponse,
-  Error,
-  CreatePaymentIntentRequest
-> {
-  return useMutation({
-    mutationFn: function createPaymentIntentMutation(payload) {
-      return createPaymentIntent(payload)
-    },
-  })
-}
-
 export async function fetchCreditPackages(
   fetchImpl: typeof fetch = fetch,
   signal?: AbortSignal,
@@ -107,35 +91,6 @@ export async function fetchCreditPackages(
   }
 
   return creditPackageListResponseSchema.parse(payload)
-}
-
-export async function createPaymentIntent(
-  payload: CreatePaymentIntentRequest,
-  fetchImpl: typeof fetch = fetch,
-): Promise<CreatePaymentIntentResponse> {
-  const parsedPayload = createPaymentIntentRequestSchema.parse(payload)
-
-  const response = await fetchImpl(
-    createApiUrl('/api/payments/create-intent'),
-    createApiRequestInit({
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        ...demoSessionHeaders,
-      },
-      body: JSON.stringify(parsedPayload),
-    }),
-  )
-
-  const responsePayload = await parseResponse(response)
-
-  if (!response.ok) {
-    throw new Error(
-      readErrorMessage(responsePayload, 'Unable to start your purchase.'),
-    )
-  }
-
-  return createPaymentIntentResponseSchema.parse(responsePayload)
 }
 
 export async function createCheckoutSession(
