@@ -5,10 +5,15 @@ import type {
 } from '@mako/shared'
 import type { ReactNode } from 'react'
 import { formatCentsToUsd } from '#/lib/format-currency'
+import { formatDateUtc } from '#/lib/format-date'
+import {
+  BillingSubscriptionSection,
+  type BillingSubscriptionSectionProps,
+} from './billing-subscription-section'
 
 export type BillingState = 'loading' | 'error' | 'populated'
 
-export type BillingDumbProps = {
+export type BillingDumbProps = BillingSubscriptionSectionProps & {
   state: BillingState
   account?: AccountProfile
   errorMessage?: string
@@ -97,6 +102,7 @@ function renderBillingContent(props: BillingDumbProps) {
       <BalanceSummaryCards account={account} />
 
       <div className="flex flex-col gap-6">
+        <BillingSubscriptionSection {...props} />
         <CreditPackageSection {...props} />
         {props.renderReturn ? props.renderReturn() : null}
         {props.renderCheckout ? props.renderCheckout() : null}
@@ -337,7 +343,7 @@ function renderTransactionContent(props: BillingDumbProps) {
                   {formatTransactionStatus(transaction.status)}
                 </td>
                 <td className="py-3 text-slate-400">
-                  {formatTransactionDate(transaction.created_at)}
+                  {formatDateUtc(transaction.created_at)}
                 </td>
               </tr>
             )
@@ -354,23 +360,6 @@ function formatTransactionStatus(status: string): string {
   }
 
   return status.charAt(0).toUpperCase() + status.slice(1)
-}
-
-function formatTransactionDate(value: string): string {
-  const parsed = new Date(value)
-
-  if (Number.isNaN(parsed.valueOf())) {
-    return '—'
-  }
-
-  // Render in UTC so the date never shifts across timezones; created_at is an
-  // ISO timestamp and users expect the date they purchased on.
-  return parsed.toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    timeZone: 'UTC',
-  })
 }
 
 function BalanceSummaryCards(props: { account: AccountProfile }) {
