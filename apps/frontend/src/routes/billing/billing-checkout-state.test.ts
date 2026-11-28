@@ -42,22 +42,35 @@ describe('checkout status machine', function checkoutStateSuite() {
     expect(run([failure], { status: 'loading-session' })).toEqual({
       status: 'failed',
       message: 'Card declined',
+      retry: 'in-place',
     })
     expect(run([failure], { status: 'ready' }).status).toBe('failed')
     expect(run([failure], { status: 'confirming' }).status).toBe('failed')
+  })
+
+  it('records that a failure needs a fresh session', function run_() {
+    expect(
+      run([{ type: 'failed', message: 'Session expired', retry: 'new-session' }], { status: 'confirming' }),
+    ).toEqual({ status: 'failed', message: 'Session expired', retry: 'new-session' })
+  })
+
+  it('does not retry in place when a fresh session is needed', function run_() {
+    const state: CheckoutState = { status: 'failed', message: 'x', retry: 'new-session' }
+    expect(run([{ type: 'retry-in-place' }], state)).toEqual(state)
   })
 
   it('retries in place from failed back to ready, dropping the message', function run_() {
     const state = run([{ type: 'retry-in-place' }], {
       status: 'failed',
       message: 'Card declined',
+      retry: 'in-place',
     })
     expect(state).toEqual({ status: 'ready' })
   })
 
   it('restarts a session from failed or expired', function run_() {
     expect(
-      run([{ type: 'session-requested' }], { status: 'failed', message: 'x' }),
+      run([{ type: 'session-requested' }], { status: 'failed', message: 'x', retry: 'new-session' }),
     ).toEqual({ status: 'loading-session' })
     expect(run([{ type: 'session-requested' }], { status: 'expired' })).toEqual({
       status: 'loading-session',

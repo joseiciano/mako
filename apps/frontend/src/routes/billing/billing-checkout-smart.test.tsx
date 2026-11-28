@@ -19,6 +19,7 @@ const mocks = vi.hoisted(function createMocks() {
     getStripeLoader: vi.fn(),
     mutate: vi.fn(),
     confirm: vi.fn(),
+    sessionStatus: vi.fn(),
     providerOptions: vi.fn(),
     formProps: { current: {} as FormProps },
     formMounts: vi.fn(),
@@ -43,7 +44,10 @@ vi.mock('@stripe/react-stripe-js/checkout', function mockCheckout() {
       return <div data-testid="checkout-form">form</div>
     },
     useCheckoutForm: function useCheckoutFormMock() {
-      return { type: 'success', checkout: { confirm: mocks.confirm } }
+      return {
+        type: 'success',
+        checkout: { confirm: mocks.confirm, getSession: () => ({ status: mocks.sessionStatus() }) },
+      }
     },
   }
 })
@@ -95,6 +99,7 @@ describe('BillingCheckout status machine', function billingCheckoutSuite() {
     mocks.getStripeLoader.mockReset().mockReturnValue(Promise.resolve({}))
     mocks.mutate.mockReset()
     mocks.confirm.mockReset()
+    mocks.sessionStatus.mockReset().mockReturnValue({ type: 'open' })
     mocks.providerOptions.mockReset()
     mocks.formMounts.mockReset()
     mocks.polling.mockReset().mockReturnValue({ phase: 'polling' })
@@ -245,6 +250,69 @@ describe('BillingCheckout status machine', function billingCheckoutSuite() {
   it('calls onCancel from the cancel control', function run() {
     const { onCancel } = renderCheckout()
     fireEvent.click(screen.getByRole('button', { name: /cancel purchase/i }))
+    expect(onCancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('starts a fresh session on Try again when confirm failed because the session expired', async function run() {
+    mocks.confirm.mockResolvedValue({ type: 'error', error: { code: null, message: 'Something went wrong.' } })
+    mocks.sessionStatus.mockReturnValue({ type: 'expired' })
+    renderCheckout()
+    await reachReady()
+    await act(async function submit() {
+      await mocks.formProps.current.onConfirm?.({})
+    })
+    expect(screen.getByRole('alert')).toHaveTextContent(/expired/i)
+
+    fireEvent.click(screen.getByRole('button', { name: /try again/i }))
+    expect(mocks.mutate).toHaveBeenCalledTimes(2)
+    expect(mocks.mutate.mock.calls[1][0]).toEqual({ lookup_key: 'credits_10' })
+    expect(screen.queryByTestId('checkout-form')).not.toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent(/preparing secure checkout/i)
+
+    resolveSession('cs_fresh_secret')
+    expect(mocks.providerOptions).toHaveBeenLastCalledWith(
+      expect.objectContaining({ clientSecret: 'cs_fresh_secret' }),
+    )
+  })
+
+  it('keeps Try again in place for an ordinary declined card', async function run() {
+    mocks.confirm.mockResolvedValue({
+      type: 'error',
+      error: { code: 'paymentFailed', message: 'Your card was declined.', paymentFailed: { declineCode: null } },
+    })
+    renderCheckout()
+    await reachReady()
+    await act(async function submit() {
+      await mocks.formProps.current.onConfirm?.({})
+    })
+    fireEvent.click(screen.getByRole('button', { name: /try again/i }))
+    expect(mocks.mutate).toHaveBeenCalledTimes(1)
+  })
+
+  it('starts a fresh session on Try again after the form failed to load', async function run() {
+    renderCheckout()
+    resolveSession()
+    act(function loadError() {
+      mocks.formProps.current.onLoadError?.({ error: { message: 'Form failed to load.' } })
+    })
+    fireEvent.click(screen.getByRole('button', { name: /try again/i }))
+    expect(mocks.mutate).toHaveBeenCalledTimes(2)
+    expect(screen.queryByTestId('checkout-form')).not.toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent(/preparing secure checkout/i)
+  })
+
+  it('Done refreshes the balance and history queries before closing', async function run() {
+    mocks.confirm.mockResolvedValue({ type: 'success', session: {} })
+    const { invalidate, onCancel } = renderCheckout()
+    await reachReady()
+    await act(async function submit() {
+      await mocks.formProps.current.onConfirm?.({})
+    })
+    invalidate.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: /^done$/i }))
+    const keys = invalidate.mock.calls.map((call) => JSON.stringify(call[0]?.queryKey))
+    expect(keys).toContain(JSON.stringify(['account']))
+    expect(keys).toContain(JSON.stringify(['account', 'transactions']))
     expect(onCancel).toHaveBeenCalledTimes(1)
   })
 })

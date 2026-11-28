@@ -7,9 +7,13 @@ export type CheckoutStatus =
   | 'failed'
   | 'expired'
 
+/** How "Try again" recovers: reuse the mounted form, or start a new session. */
+export type CheckoutRetry = 'in-place' | 'new-session'
+
 export type CheckoutState = {
   status: CheckoutStatus
   message?: string
+  retry?: CheckoutRetry
 }
 
 export type CheckoutEvent =
@@ -17,7 +21,7 @@ export type CheckoutEvent =
   | { type: 'form-ready' }
   | { type: 'confirm-started' }
   | { type: 'confirm-succeeded' }
-  | { type: 'failed'; message: string }
+  | { type: 'failed'; message: string; retry?: CheckoutRetry }
   | { type: 'retry-in-place' }
   | { type: 'expired' }
 
@@ -43,10 +47,10 @@ export function checkoutReducer(
       return state.status === 'confirming' ? { status: 'pending-fulfillment' } : state
     case 'failed':
       return ['loading-session', 'ready', 'confirming'].includes(state.status)
-        ? { status: 'failed', message: event.message }
+        ? { status: 'failed', message: event.message, retry: event.retry ?? 'in-place' }
         : state
     case 'retry-in-place':
-      return state.status === 'failed' ? { status: 'ready' } : state
+      return state.status === 'failed' && state.retry !== 'new-session' ? { status: 'ready' } : state
     case 'expired':
       return ['loading-session', 'ready', 'failed'].includes(state.status)
         ? { status: 'expired' }

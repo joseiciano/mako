@@ -42,6 +42,8 @@ export function BillingCheckout(props: BillingCheckoutProps) {
   const startedRef = useRef(false)
 
   function startSession() {
+    // Drop any previous secret so the old form unmounts before the new one.
+    setClientSecret(undefined)
     dispatch({ type: 'session-requested' })
     createSession.mutate(
       { lookup_key: props.lookupKey },
@@ -50,7 +52,7 @@ export function BillingCheckout(props: BillingCheckoutProps) {
           setClientSecret(result.client_secret)
         },
         onError: function handleSessionError(error) {
-          dispatch({ type: 'failed', message: error.message })
+          dispatch({ type: 'failed', message: error.message, retry: 'new-session' })
         },
       },
     )
@@ -87,11 +89,18 @@ export function BillingCheckout(props: BillingCheckoutProps) {
   }
 
   function handleRetry() {
-    if (clientSecret) {
+    if (clientSecret && state.retry !== 'new-session') {
       dispatch({ type: 'retry-in-place' })
       return
     }
     startSession()
+  }
+
+  function handleCancelOrDone() {
+    if (state.status === 'pending-fulfillment') {
+      void refreshBillingQueries(queryClient)
+    }
+    props.onCancel()
   }
 
   return (
@@ -100,7 +109,7 @@ export function BillingCheckout(props: BillingCheckoutProps) {
       message={state.message}
       packageName={props.packageName}
       packageAmountLabel={props.packageAmountLabel}
-      onCancel={props.onCancel}
+      onCancel={handleCancelOrDone}
       onRetry={handleRetry}
       onRefreshBalance={function handleRefresh() {
         void refreshBillingQueries(queryClient)
@@ -122,6 +131,17 @@ export function BillingCheckout(props: BillingCheckoutProps) {
   )
 }
 
+const EXPIRED_MESSAGE = 'This checkout session expired. Try again to start a new one.'
+
+// Stripe has no dedicated confirm error code for an expired session, so read
+// the session status it reports, with the error text as a fallback.
+function isSessionExpired(
+  checkout: { getSession: () => { status: { type: string } } },
+  errorMessage: string,
+): boolean {
+  return checkout.getSession().status.type === 'expired' || /expired/i.test(errorMessage)
+}
+
 function EmbeddedForm(props: { dispatch: (event: CheckoutEvent) => void }) {
   const checkoutState = useCheckoutForm()
   const { dispatch } = props
@@ -132,7 +152,11 @@ function EmbeddedForm(props: { dispatch: (event: CheckoutEvent) => void }) {
         dispatch({ type: 'form-ready' })
       }}
       onLoadError={function handleLoadError(event) {
-        dispatch({ type: 'failed', message: event.error.message ?? 'The payment form could not load. Please try again.' })
+        dispatch({
+          type: 'failed',
+          message: event.error.message ?? 'The payment form could not load. Please try again.',
+          retry: 'new-session',
+        })
       }}
       onConfirm={async function handleConfirm(event) {
         if (checkoutState.type !== 'success') {
@@ -144,11 +168,13 @@ function EmbeddedForm(props: { dispatch: (event: CheckoutEvent) => void }) {
             formConfirmEvent: event,
             redirect: 'if_required',
           })
-          dispatch(
-            result.type === 'error'
-              ? { type: 'failed', message: result.error.message }
-              : { type: 'confirm-succeeded' },
-          )
+          if (result.type === 'success') {
+            dispatch({ type: 'confirm-succeeded' })
+          } else if (isSessionExpired(checkoutState.checkout, result.error.message)) {
+            dispatch({ type: 'failed', message: EXPIRED_MESSAGE, retry: 'new-session' })
+          } else {
+            dispatch({ type: 'failed', message: result.error.message })
+          }
         } catch {
           dispatch({ type: 'failed', message: CONFIRM_FAILURE_MESSAGE })
         }
