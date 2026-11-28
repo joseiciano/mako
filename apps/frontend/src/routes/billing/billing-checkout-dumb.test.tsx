@@ -46,6 +46,13 @@ describe('billing-checkout-dumb presentation', function billingCheckoutDumbSuite
     )
   })
 
+  it('shows a form-shaped skeleton while the session is being created', function run() {
+    render(<BillingCheckoutDumb status="loading-session" packageName="5 Credits" />)
+    expect(screen.getByTestId('checkout-skeleton')).toBeInTheDocument()
+    render(<BillingCheckoutDumb {...baseProps} status="loading-session" />)
+    expect(screen.getAllByTestId('checkout-skeleton')).toHaveLength(1)
+  })
+
   it('renders only the form in ready state, with no status or alert', function run() {
     render(<BillingCheckoutDumb {...baseProps} status="ready" />)
     expect(screen.getByTestId('checkout-form')).toBeInTheDocument()

@@ -145,6 +145,14 @@ export function BillingCheckoutDumb(props: BillingCheckoutDumbProps) {
         </div>
       )}
 
+      {props.status === 'loading-session' && !props.renderForm && (
+        <div
+          aria-hidden="true"
+          className="mt-4 h-40 animate-pulse rounded-lg bg-slate-800/60 motion-reduce:animate-none"
+          data-testid="checkout-skeleton"
+        />
+      )}
+
       {renderStatusBody(props, statusRegionRef)}
     </section>
   )
@@ -185,7 +193,7 @@ function renderStatusBody(
           ref={statusRegionRef}
           tabIndex={-1}
         >
-          <p className="text-sm text-red-200" role="alert">
+          <p className="text-pretty text-sm text-red-200" role="alert">
             {props.message ??
               "We couldn't process your payment. Please review your details and try again, or cancel to choose a different package."}
           </p>
@@ -207,7 +215,7 @@ function renderStatusBody(
           ref={statusRegionRef}
           tabIndex={-1}
         >
-          <p className="text-sm text-red-200" role="alert">
+          <p className="text-pretty text-sm text-red-200" role="alert">
             This checkout session expired and you were not charged. Start over to
             buy a pack.
           </p>
@@ -246,10 +254,13 @@ function renderFulfillment(
       ref={statusRegionRef}
       tabIndex={-1}
     >
-      <p aria-live="polite" className="text-sm text-amber-200" role="status">
+      <p aria-live="polite" className="text-pretty text-sm text-amber-200" role="status">
         {phase === 'polling' && 'Payment received, credits on the way.'}
         {phase === 'updated' &&
-          `Credits added. Your balance is ${props.credits ?? 0} credits.`}
+          <>
+            Credits added. Your balance is{' '}
+            <span className="tabular-nums">{props.credits ?? 0}</span> credits.
+          </>}
         {phase === 'timed-out' && 'Payment received. Your credits are on the way; refresh later.'}
       </p>
       {phase === 'timed-out' && (
