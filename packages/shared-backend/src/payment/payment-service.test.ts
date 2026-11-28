@@ -16,6 +16,7 @@ import type { Stripe } from 'stripe'
 function createMockStripe(overrides: Partial<Stripe> = {}): Stripe {
   return {
     paymentIntents: { create: vi.fn() },
+    customers: { create: vi.fn() },
     webhooks: { constructEventAsync: vi.fn() },
     ...overrides,
   } as unknown as Stripe
