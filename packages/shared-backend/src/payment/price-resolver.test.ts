@@ -6,7 +6,7 @@ import { CatalogPriceMissingError } from './types'
 function setup(listResult: Array<{ id: string }>) {
   const list = vi.fn().mockResolvedValue({ data: listResult })
   const stripe = { prices: { list } } as unknown as Stripe
-  const logger = { info: vi.fn(), error: vi.fn() }
+  const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
   const resolver = createPriceResolver({ stripe, logger, cache: new Map() })
   return { list, logger, resolver }
 }

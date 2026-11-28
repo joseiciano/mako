@@ -1313,6 +1313,49 @@ describe('payment routes', function () {
     expect(statements.some(function isUpsert(text) { return text.includes('INSERT INTO stripe_subscriptions') })).toBe(true)
   })
 
+  it('grants the plan credits once for an invoice.paid webhook, keyed by the invoice id', async function () {
+    const invoice = {
+      id: 'in_1',
+      billing_reason: 'subscription_create',
+      amount_paid: 1500,
+      currency: 'usd',
+      customer: 'cus_1',
+      parent: { type: 'subscription_details', subscription_details: { subscription: 'sub_1' } },
+      lines: {
+        data: [{ parent: { type: 'subscription_item_details' }, pricing: { price_details: { price: 'price_p' } } }],
+      },
+    }
+    const mockStripe = {
+      ...createMockStripeClient({
+        constructEvent: vi.fn().mockResolvedValue({ type: 'invoice.paid', data: { object: { id: 'in_1' } } }),
+      }),
+      invoices: { retrieve: vi.fn().mockResolvedValue(invoice) },
+      prices: { retrieve: vi.fn().mockResolvedValue({ id: 'price_p', lookup_key: 'mako_plan_practice_monthly' }) },
+      subscriptions: { retrieve: vi.fn().mockResolvedValue({ id: 'sub_1', customer: 'cus_1', metadata: { user_id: 'user-1' } }) },
+    } as unknown as ReturnType<typeof sharedBackend.createStripeClient>
+    vi.spyOn(sharedBackend, 'createStripeClient').mockReturnValue(mockStripe)
+    const inserts: unknown[][] = []
+    const query = vi.fn().mockImplementation(async function run(text: string, ...params: unknown[]) {
+      if (text.includes('stripe_customer_id = $1')) {
+        return { rows: [{ id: 'user-1' }] }
+      }
+      if (text.includes('INSERT INTO credit_transactions')) {
+        inserts.push(params)
+        return { rows: [{ id: 'tx-1', user_id: 'user-1', amount: 1500, credits_granted: 4, status: 'succeeded', created_at: new Date().toISOString() }] }
+      }
+      if (text.includes('UPDATE')) {
+        return { rows: [{ id: 'user-1', credits: 4 }] }
+      }
+      return { rows: [] }
+    })
+
+    const response = await postWebhook(createApp(), '{}', { DB: { query } as never, STRIPE_WEBHOOK_SECRET: 'whsec_test' })
+
+    expect(response.status).toBe(200)
+    expect(inserts).toHaveLength(1)
+    expect(inserts[0]).toEqual(expect.arrayContaining(['user-1', 'in_1', 'invoice', null, 1500, 4]))
+  })
+
   it('passes the optional Stripe base URL to the client, and none when unset', async function () {
     const createClient = vi.spyOn(sharedBackend, 'createStripeClient').mockReturnValue(createMockStripeClient())
     await getPaymentPackages(createApp())

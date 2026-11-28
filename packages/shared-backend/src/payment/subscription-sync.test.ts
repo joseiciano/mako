@@ -57,7 +57,7 @@ function setup(options: { sub?: unknown; owner?: string | null; upsertError?: un
     upsert.mockRejectedValue(options.upsertError)
   }
   const findLiveByUser = vi.fn().mockResolvedValue(options.live ?? null)
-  const logger = { info: vi.fn(), error: vi.fn() }
+  const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
   const sync = new SubscriptionSync(stripe, lookup, { upsert, findLiveByUser }, logger)
   return { sync, retrieve, priceRetrieve, upsert, findLiveByUser, logger }
 }

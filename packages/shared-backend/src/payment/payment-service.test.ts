@@ -22,7 +22,7 @@ function createMockCreditService(): CreditService {
   return { grantCredits: vi.fn() } as unknown as CreditService
 }
 
-const noopLogger = { info() {}, error() {} }
+const noopLogger = { info() {}, warn() {}, error() {} }
 
 describe('PaymentService', function paymentServiceSuite() {
   describe('listPackages', function listPackagesSuite() {
@@ -157,7 +157,7 @@ describe('PaymentService', function paymentServiceSuite() {
     it('idempotent duplicate does not rethrow and does not double-grant', async function testIdempotentDuplicate() {
       const stripe = createMockStripe()
       const creditService = createMockCreditService()
-      const logger = { info: vi.fn(), error: vi.fn() }
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
       const service = new PaymentService(stripe, creditService, CREDIT_PACKAGES, logger)
 
       const event = {
@@ -185,7 +185,7 @@ describe('PaymentService', function paymentServiceSuite() {
     it('missing metadata logs error and returns without granting', async function testMissingMetadata() {
       const stripe = createMockStripe()
       const creditService = createMockCreditService()
-      const logger = { info: vi.fn(), error: vi.fn() }
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
       const service = new PaymentService(stripe, creditService, CREDIT_PACKAGES, logger)
 
       const event = {
@@ -212,7 +212,7 @@ describe('PaymentService', function paymentServiceSuite() {
     it('unknown package logs error and returns without granting', async function testUnknownPackage() {
       const stripe = createMockStripe()
       const creditService = createMockCreditService()
-      const logger = { info: vi.fn(), error: vi.fn() }
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
       const service = new PaymentService(stripe, creditService, CREDIT_PACKAGES, logger)
 
       const event = {
@@ -239,7 +239,7 @@ describe('PaymentService', function paymentServiceSuite() {
     it('payment_intent.payment_failed does not call grantCredits and logs error', async function testPaymentFailed() {
       const stripe = createMockStripe()
       const creditService = createMockCreditService()
-      const logger = { info: vi.fn(), error: vi.fn() }
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
       const service = new PaymentService(stripe, creditService, CREDIT_PACKAGES, logger)
 
       const event = {
@@ -295,7 +295,7 @@ describe('PaymentService checkout webhook dispatch', function checkoutDispatchSu
     const retrieve = vi.fn().mockResolvedValue(checkoutSession())
     const stripe = createMockStripe({ checkout: { sessions: { retrieve } } } as unknown as Partial<Stripe>)
     const creditService = createMockCreditService()
-    const logger = { info: vi.fn(), error: vi.fn() }
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
     vi.mocked(stripe.webhooks.constructEventAsync).mockResolvedValue({ type, data: { object } } as unknown as Stripe.Event)
     const service = new PaymentService(stripe, creditService, CREDIT_PACKAGES, logger)
     return { service, creditService, logger, retrieve }
@@ -303,12 +303,60 @@ describe('PaymentService checkout webhook dispatch', function checkoutDispatchSu
 
   const webhook = (service: PaymentService) => service.handleWebhook('raw-body', 'sig', 'whsec')
 
+  describe('invoice events', function invoiceEventsSuite() {
+    function setupInvoiceDispatch(type: string, object: Record<string, unknown>, withFulfillment = true) {
+      const stripe = createMockStripe()
+      const invoiceFulfillment = {
+        fulfill: vi.fn().mockResolvedValue('granted'),
+        recordPaymentFailure: vi.fn().mockResolvedValue(undefined),
+      }
+      vi.mocked(stripe.webhooks.constructEventAsync).mockResolvedValue({ type, data: { object } } as unknown as Stripe.Event)
+      const creditService = createMockCreditService()
+      const service = new PaymentService(stripe, creditService, CREDIT_PACKAGES, noopLogger, {
+        invoiceFulfillment: withFulfillment ? (invoiceFulfillment as never) : undefined,
+      })
+      return { service, invoiceFulfillment, creditService }
+    }
+
+    it('invoice.paid is handed to invoice fulfillment', async function testPaid() {
+      const { service, invoiceFulfillment } = setupInvoiceDispatch('invoice.paid', { id: 'in_1' })
+
+      await webhook(service)
+
+      expect(invoiceFulfillment.fulfill).toHaveBeenCalledWith({ id: 'in_1' })
+      expect(invoiceFulfillment.recordPaymentFailure).not.toHaveBeenCalled()
+    })
+
+    it('invoice.payment_failed is handed to the failure logger and never fulfilled', async function testFailed() {
+      const { service, invoiceFulfillment } = setupInvoiceDispatch('invoice.payment_failed', { id: 'in_1' })
+
+      await webhook(service)
+
+      expect(invoiceFulfillment.recordPaymentFailure).toHaveBeenCalledWith({ id: 'in_1' })
+      expect(invoiceFulfillment.fulfill).not.toHaveBeenCalled()
+    })
+
+    it('propagates fulfillment failures so the webhook returns 5xx', async function testPropagates() {
+      const { service, invoiceFulfillment } = setupInvoiceDispatch('invoice.paid', { id: 'in_1' })
+      invoiceFulfillment.fulfill.mockRejectedValueOnce(new Error('db down'))
+
+      await expect(webhook(service)).rejects.toThrow('db down')
+    })
+
+    it('acknowledges invoice events without fulfillment configured', async function testUnconfigured() {
+      const { service, creditService } = setupInvoiceDispatch('invoice.paid', { id: 'in_1' }, false)
+
+      await expect(webhook(service)).resolves.toBeUndefined()
+      expect(creditService.grantCredits).not.toHaveBeenCalled()
+    })
+  })
+
   describe('subscription state events', function subscriptionEventsSuite() {
     function setupSubscriptionDispatch(type: string, object: Record<string, unknown>) {
       const stripe = createMockStripe()
       const subscriptionSync = { syncFromEvent: vi.fn().mockResolvedValue(undefined) }
       vi.mocked(stripe.webhooks.constructEventAsync).mockResolvedValue({ type, data: { object } } as unknown as Stripe.Event)
-      const service = new PaymentService(stripe, createMockCreditService(), CREDIT_PACKAGES, { info() {}, error() {} }, {
+      const service = new PaymentService(stripe, createMockCreditService(), CREDIT_PACKAGES, { info() {}, warn() {}, error() {} }, {
         subscriptionSync: subscriptionSync as never,
       })
       return { service, subscriptionSync }
@@ -426,7 +474,7 @@ describe('PaymentService checkout webhook dispatch', function checkoutDispatchSu
       const retrieve = vi.fn()
       const stripe = createMockStripe({ checkout: { sessions: { retrieve } } } as unknown as Partial<Stripe>)
       const creditService = createMockCreditService()
-      const logger = { info: vi.fn(), error: vi.fn() }
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
       const subscriptionSync = {
         syncFromEvent: vi.fn(),
         syncSubscription: vi.fn().mockResolvedValue('synced'),

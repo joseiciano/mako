@@ -27,3 +27,4 @@ export {
   type SubscriptionUserLookup,
   type SubscriptionUserResolution,
 } from './subscription-user-resolver'
+export { InvoiceFulfillment, type InvoiceFulfillmentOutcome } from './invoice-fulfillment'

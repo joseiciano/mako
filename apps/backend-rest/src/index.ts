@@ -28,6 +28,7 @@ import {
   InterviewerApplicationRepository,
   InterviewerApplicationService,
   CheckoutService,
+  InvoiceFulfillment,
   PaymentService,
   PremiumAvailabilityRepository,
   PremiumAvailabilityService,
@@ -187,6 +188,9 @@ const consoleNotificationDispatchLogger: NotificationDispatchServiceLogger = {
 const consolePaymentLogger: PaymentServiceLogger = {
   info(event, context) {
     console.info(`[Payment] ${event}`, context)
+  },
+  warn(event, context) {
+    console.warn(`[Payment] ${event}`, context)
   },
   error(event, context) {
     console.error(`[Payment] ${event}`, context)
@@ -539,8 +543,16 @@ export function createApp(): Hono<{ Bindings: WorkerBindings }> {
         new CreditRepository(queryExecutor),
         queryExecutor,
       )
+      const trustEventPayload = Boolean(context.bindings?.STRIPE_API_BASE_URL?.trim())
       return new PaymentService(stripe, creditService, CREDIT_PACKAGES, consolePaymentLogger, {
-        trustEventLineItems: Boolean(context.bindings?.STRIPE_API_BASE_URL?.trim()),
+        trustEventLineItems: trustEventPayload,
+        invoiceFulfillment: new InvoiceFulfillment(
+          stripe,
+          creditService,
+          new StripeCustomerRepository(queryExecutor),
+          consolePaymentLogger,
+          trustEventPayload,
+        ),
         subscriptionSync: new SubscriptionSync(
           stripe,
           new StripeCustomerRepository(queryExecutor),

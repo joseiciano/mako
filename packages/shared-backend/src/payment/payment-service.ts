@@ -8,6 +8,7 @@ import {
 } from './types'
 import { resolveLegacyPackageId } from './catalog'
 import { CheckoutFulfillment } from './checkout-fulfillment'
+import type { InvoiceFulfillment } from './invoice-fulfillment'
 import { isSubscriptionSyncEvent, type SubscriptionSync } from './subscription-sync'
 
 export type PaymentServiceOptions = {
@@ -15,11 +16,14 @@ export type PaymentServiceOptions = {
   trustEventLineItems?: boolean
   /** Keeps stripe_subscriptions in step with Stripe; subscription events are acknowledged without it. */
   subscriptionSync?: Pick<SubscriptionSync, 'syncFromEvent' | 'syncSubscription'>
+  /** Grants plan credits from paid subscription invoices; invoice events are acknowledged without it. */
+  invoiceFulfillment?: Pick<InvoiceFulfillment, 'fulfill' | 'recordPaymentFailure'>
 }
 
 export class PaymentService {
   private readonly fulfillment: CheckoutFulfillment
   private readonly subscriptionSync: Pick<SubscriptionSync, 'syncFromEvent' | 'syncSubscription'> | null
+  private readonly invoiceFulfillment: Pick<InvoiceFulfillment, 'fulfill' | 'recordPaymentFailure'> | null
 
   constructor(
     private readonly stripe: Stripe,
@@ -30,6 +34,7 @@ export class PaymentService {
   ) {
     this.fulfillment = new CheckoutFulfillment(stripe, creditService, logger, options.trustEventLineItems ?? false)
     this.subscriptionSync = options.subscriptionSync ?? null
+    this.invoiceFulfillment = options.invoiceFulfillment ?? null
   }
 
   listPackages(): CreditPackage[] {
@@ -70,6 +75,16 @@ export class PaymentService {
 
     if (event.type === 'payment_intent.payment_failed') {
       this.handlePaymentIntentFailed(event)
+      return
+    }
+
+    if (event.type === 'invoice.paid') {
+      await this.invoiceFulfillment?.fulfill(event.data.object)
+      return
+    }
+
+    if (event.type === 'invoice.payment_failed') {
+      await this.invoiceFulfillment?.recordPaymentFailure(event.data.object)
       return
     }
 
