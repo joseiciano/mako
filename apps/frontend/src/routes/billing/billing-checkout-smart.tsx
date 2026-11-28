@@ -11,6 +11,7 @@ import { refreshBillingQueries } from '#/lib/refresh-billing-queries'
 import { getStripeLoader } from '#/lib/stripe'
 import { stripeAppearance } from '#/lib/stripe-appearance'
 import { BillingCheckoutDumb } from './billing-checkout-dumb'
+import { rememberCheckoutKind } from './billing-checkout-kind'
 import {
   checkoutReducer,
   initialCheckoutState,
@@ -71,13 +72,16 @@ export function BillingCheckout(props: BillingCheckoutProps) {
       return
     }
     startedRef.current = true
+    rememberCheckoutKind(props.kind)
     startSession()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const polling = useFulfillmentPolling({
     enabled: state.status === 'pending-fulfillment',
+    watchSubscription: props.kind === 'plan',
   })
+  const includeSubscription = props.kind === 'plan'
 
   const providerOptions = useMemo(
     function buildProviderOptions() {
@@ -106,7 +110,7 @@ export function BillingCheckout(props: BillingCheckoutProps) {
 
   function handleCancelOrDone() {
     if (state.status === 'pending-fulfillment') {
-      void refreshBillingQueries(queryClient)
+      void refreshBillingQueries(queryClient, { includeSubscription })
     }
     props.onCancel()
   }
@@ -120,10 +124,12 @@ export function BillingCheckout(props: BillingCheckoutProps) {
       onCancel={handleCancelOrDone}
       onRetry={handleRetry}
       onRefreshBalance={function handleRefresh() {
-        void refreshBillingQueries(queryClient)
+        void refreshBillingQueries(queryClient, { includeSubscription })
       }}
       fulfillment={polling.phase}
       credits={polling.credits}
+      kind={props.kind}
+      subscribedCredits={polling.subscription?.credits_per_period}
       renderForm={
         providerOptions
           ? function renderForm() {

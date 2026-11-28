@@ -1,14 +1,19 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { rememberCheckoutKind } from './billing-checkout-kind'
 import { BillingCheckoutReturn } from './billing-checkout-return-smart'
 
 const mocks = vi.hoisted(function createMocks() {
   return { status: vi.fn(), polling: vi.fn(), account: vi.fn() }
 })
 
-vi.mock('#/hooks/use-payments', function mockPayments() {
-  return { useCheckoutSessionStatus: mocks.status }
+vi.mock('#/hooks/use-payments', async function mockPayments(importOriginal) {
+  const actual = await importOriginal<typeof import('#/hooks/use-payments')>()
+  return {
+    subscriptionQueryKey: actual.subscriptionQueryKey,
+    useCheckoutSessionStatus: mocks.status,
+  }
 })
 vi.mock('#/hooks/use-account', function mockAccount() {
   return { accountQueryKey: ['account'], useAccount: mocks.account }
@@ -45,6 +50,7 @@ describe('BillingCheckoutReturn', function billingCheckoutReturnSuite() {
     mocks.status.mockReset()
     mocks.polling.mockReset().mockReturnValue({ phase: 'polling' })
     mocks.account.mockReset().mockReturnValue({ data: { credits: 20 } })
+    window.sessionStorage.clear()
   })
 
   it('reads the status of the returned session', function run() {
@@ -175,5 +181,59 @@ describe('BillingCheckoutReturn', function billingCheckoutReturnSuite() {
     renderReturn()
     expect(screen.getByRole('button', { name: /^dismiss$/i })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /cancel purchase/i })).not.toBeInTheDocument()
+  })
+
+  describe('for a subscription session', function planReturnSuite() {
+    const completeUnfulfilled = { status: 'complete', payment_status: 'paid', fulfilled: false }
+
+    beforeEach(function rememberPlan() {
+      rememberCheckoutKind('plan')
+    })
+
+    it('polls the subscription and the balance after a complete session', function run() {
+      mocks.status.mockReturnValue(queryResult({ data: completeUnfulfilled }))
+      renderReturn()
+      expect(mocks.polling).toHaveBeenLastCalledWith(
+        expect.objectContaining({ enabled: true, watchSubscription: true }),
+      )
+      expect(screen.getByRole('status')).toHaveTextContent(/setting up your plan/i)
+    })
+
+    it('shows Subscribed with credits_per_period once the plan is live', function run() {
+      mocks.status.mockReturnValue(queryResult({ data: completeUnfulfilled }))
+      mocks.polling.mockReturnValue({
+        phase: 'updated',
+        credits: 24,
+        subscription: { credits_per_period: 4 },
+      })
+      renderReturn()
+      expect(screen.getByRole('status')).toHaveTextContent('Subscribed. 4 credits added.')
+    })
+
+    it('shows the set-up message after the 30 s timeout', function run() {
+      mocks.status.mockReturnValue(queryResult({ data: completeUnfulfilled }))
+      mocks.polling.mockReturnValue({ phase: 'timed-out' })
+      renderReturn()
+      expect(screen.getByRole('status')).toHaveTextContent(
+        'Your plan is being set up. Refresh in a minute.',
+      )
+    })
+
+    it('does not poll while the session is still open', function run() {
+      mocks.status.mockReturnValue(
+        queryResult({ data: { status: 'open', payment_status: 'unpaid', fulfilled: false } }),
+      )
+      renderReturn()
+      expect(mocks.polling).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: false }))
+    })
+
+    it('keeps the pack behaviour when no plan checkout was remembered', function run() {
+      window.sessionStorage.clear()
+      mocks.status.mockReturnValue(queryResult({ data: completeUnfulfilled }))
+      renderReturn()
+      expect(mocks.polling).toHaveBeenLastCalledWith(
+        expect.objectContaining({ enabled: true, watchSubscription: false }),
+      )
+    })
   })
 })

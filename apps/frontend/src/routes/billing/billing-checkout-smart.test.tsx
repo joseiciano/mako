@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import React from 'react'
+import { readCheckoutKind } from './billing-checkout-kind'
 import { ApiError } from '#/lib/http-transport'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { BillingCheckout } from './billing-checkout-smart'
@@ -64,6 +65,7 @@ vi.mock('#/hooks/use-payments', async function mockPayments(importOriginal) {
   const actual = await importOriginal<typeof import('#/hooks/use-payments')>()
   return {
     isSubscriptionExistsError: actual.isSubscriptionExistsError,
+    subscriptionQueryKey: actual.subscriptionQueryKey,
     useCreateCheckoutSession: () => ({ mutate: mocks.mutate }),
   }
 })
@@ -362,5 +364,76 @@ describe('BillingCheckout status machine', function billingCheckoutSuite() {
     })
     expect(onSubscriptionExists).not.toHaveBeenCalled()
     expect(screen.getByRole('alert')).toHaveTextContent('Unable to start your purchase.')
+  })
+
+  describe('for a plan', function planSuite() {
+    const planOverrides = {
+      kind: 'plan' as const,
+      lookupKey: 'mako_plan_practice_monthly',
+      packageName: 'Practice',
+      packageAmountLabel: '$15.00 per month',
+    }
+
+    async function confirmPlan() {
+      mocks.confirm.mockResolvedValue({ type: 'success', session: {} })
+      const rendered = renderCheckout(planOverrides)
+      await reachReady()
+      await act(async function submit() {
+        await mocks.formProps.current.onConfirm?.({})
+      })
+      return rendered
+    }
+
+    it('watches the subscription after confirm, not for a pack', async function run() {
+      await confirmPlan()
+      expect(mocks.polling).toHaveBeenLastCalledWith(
+        expect.objectContaining({ enabled: true, watchSubscription: true }),
+      )
+    })
+
+    it('does not watch the subscription for a pack', async function run() {
+      mocks.confirm.mockResolvedValue({ type: 'success', session: {} })
+      renderCheckout()
+      await reachReady()
+      await act(async function submit() {
+        await mocks.formProps.current.onConfirm?.({})
+      })
+      expect(mocks.polling).toHaveBeenLastCalledWith(
+        expect.objectContaining({ enabled: true, watchSubscription: false }),
+      )
+    })
+
+    it('shows Subscribed with credits_per_period when polling finds the live plan', async function run() {
+      mocks.polling.mockReturnValue({
+        phase: 'updated',
+        credits: 29,
+        subscription: { credits_per_period: 4 },
+      })
+      await confirmPlan()
+      expect(screen.getByRole('status')).toHaveTextContent('Subscribed. 4 credits added.')
+    })
+
+    it('shows the set-up message when polling times out', async function run() {
+      mocks.polling.mockReturnValue({ phase: 'timed-out' })
+      await confirmPlan()
+      expect(screen.getByRole('status')).toHaveTextContent(
+        'Your plan is being set up. Refresh in a minute.',
+      )
+    })
+
+    it('Check again refreshes the subscription along with the balance', async function run() {
+      mocks.polling.mockReturnValue({ phase: 'timed-out' })
+      const { invalidate } = await confirmPlan()
+      invalidate.mockClear()
+      fireEvent.click(screen.getByRole('button', { name: /check again/i }))
+      const keys = invalidate.mock.calls.map((call) => JSON.stringify(call[0]?.queryKey))
+      expect(keys).toContain(JSON.stringify(['payments', 'subscription']))
+      expect(keys).toContain(JSON.stringify(['account']))
+    })
+
+    it('remembers the checkout kind so a redirect return can tell a plan from a pack', function run() {
+      renderCheckout(planOverrides)
+      expect(readCheckoutKind()).toBe('plan')
+    })
   })
 })

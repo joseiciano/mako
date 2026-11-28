@@ -149,4 +149,33 @@ describe('billing-checkout-dumb presentation', function billingCheckoutDumbSuite
     render(<BillingCheckoutDumb {...baseProps} status="failed" cancelLabel="Dismiss" />)
     expect(screen.getByRole('button', { name: /^dismiss$/i })).toBeInTheDocument()
   })
+
+  describe('for a plan', function planSuite() {
+    const planProps = { ...baseProps, kind: 'plan' as const, status: 'pending-fulfillment' as const }
+
+    it('says the plan is being set up while polling', function run() {
+      render(<BillingCheckoutDumb {...planProps} fulfillment="polling" />)
+      expect(screen.getByRole('status')).toHaveTextContent(/payment received\. setting up your plan/i)
+      expect(screen.getByRole('status')).not.toHaveTextContent(/credits on the way/i)
+    })
+
+    it('shows Subscribed with the credits the plan adds once it lands', function run() {
+      render(
+        <BillingCheckoutDumb {...planProps} fulfillment="updated" credits={29} subscribedCredits={4} />,
+      )
+      expect(screen.getByRole('status')).toHaveTextContent(/^Subscribed\. 4 credits added\.$/)
+    })
+
+    it('shows the set-up message with a check-again control after the timeout', async function run() {
+      const onRefreshBalance = vi.fn()
+      render(
+        <BillingCheckoutDumb {...planProps} fulfillment="timed-out" onRefreshBalance={onRefreshBalance} />,
+      )
+      expect(screen.getByRole('status')).toHaveTextContent(
+        'Your plan is being set up. Refresh in a minute.',
+      )
+      await userEvent.click(screen.getByRole('button', { name: /check again/i }))
+      expect(onRefreshBalance).toHaveBeenCalledTimes(1)
+    })
+  })
 })
