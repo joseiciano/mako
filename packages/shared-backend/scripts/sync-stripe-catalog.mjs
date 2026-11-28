@@ -3,12 +3,18 @@
 // Price per item carrying the lookup key (recurring monthly for subscription plans). A changed amount creates a new Price
 // and transfers the lookup key to it; nothing is ever deleted or archived.
 //
-// Usage: STRIPE_SECRET_KEY=sk_test_... node packages/shared-backend/scripts/sync-stripe-catalog.mjs [--live]
+// Also creates or updates the one Mako-managed Customer Portal configuration
+// (see sync-portal-configuration.mjs); FRONTEND_ORIGIN is required for it.
+//
+// Usage: STRIPE_SECRET_KEY=sk_test_... FRONTEND_ORIGIN=http://localhost:3000 node packages/shared-backend/scripts/sync-stripe-catalog.mjs [--live]
 // Live keys (sk_live_/rk_live_) are refused unless --live is passed.
 // Needs Node >= 22.18 (imports the catalog from TypeScript by type stripping).
 
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
+import { assertFrontendOrigin, syncPortalConfiguration } from './sync-portal-configuration.mjs'
+
+export { assertFrontendOrigin }
 
 export function assertSafeKey(secretKey, { allowLive }) {
   const key = secretKey?.trim()
@@ -114,25 +120,31 @@ async function syncPrice(stripe, item) {
   return [`created price ${price.id} for ${item.lookup_key} (${item.amount_cents} ${item.currency})`]
 }
 
-export async function syncCatalog({ stripe, catalog }) {
+export async function syncCatalog({ stripe, catalog, frontendOrigin }) {
+  const plans = catalog.filter(isPlan)
+  const origin = plans.length > 0 ? assertFrontendOrigin(frontendOrigin) : undefined
   await assertTaxCodesExist(stripe, catalog)
   const changes = []
   for (const item of catalog) {
     changes.push(...await syncProduct(stripe, item))
     changes.push(...await syncPrice(stripe, item))
   }
+  if (origin) {
+    changes.push(...await syncPortalConfiguration({ stripe, plans, frontendOrigin: origin }))
+  }
   return changes
 }
 
 async function main() {
   const mode = assertSafeKey(process.env.STRIPE_SECRET_KEY, { allowLive: process.argv.includes('--live') })
+  const frontendOrigin = assertFrontendOrigin(process.env.FRONTEND_ORIGIN)
   console.log(`Stripe mode: ${mode}`)
 
   const { default: Stripe } = await import('stripe')
   const { CATALOG } = await import('../src/payment/catalog.ts')
   const stripe = new Stripe(process.env.STRIPE_SECRET_KEY.trim())
 
-  const changes = await syncCatalog({ stripe, catalog: CATALOG })
+  const changes = await syncCatalog({ stripe, catalog: CATALOG, frontendOrigin })
   if (changes.length === 0) {
     console.log('No changes.')
     return

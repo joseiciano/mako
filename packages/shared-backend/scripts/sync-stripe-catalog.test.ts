@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { assertSafeKey, syncCatalog } from './sync-stripe-catalog.mjs'
+import { assertFrontendOrigin, assertSafeKey, syncCatalog } from './sync-stripe-catalog.mjs'
 
 type FakeProduct = { id: string; name: string; tax_code: string }
+type FakeConfiguration = { id: string; active: boolean; metadata: Record<string, string>; [key: string]: unknown }
 type FakePrice = { id: string; product: string; unit_amount: number; currency: string; lookup_key: string | null; active: boolean; recurring?: { interval: string }; metadata?: Record<string, string> }
 
 const catalog = [
@@ -14,7 +15,9 @@ const plan = { lookup_key: 'mako_plan_practice_monthly', kind: 'subscription_pla
 function createFakeStripe(knownTaxCodes = ['txcd_10000000']) {
   const products = new Map<string, FakeProduct>()
   const prices: FakePrice[] = []
-  const calls = { deletes: 0, idempotencyKeys: [] as string[] }
+  const configurations: FakeConfiguration[] = []
+  const calls = { deletes: 0, idempotencyKeys: [] as string[], configCreates: 0, configUpdates: 0 }
+  let configSeq = 0
   let priceSeq = 0
   const stripe = {
     taxCodes: {
@@ -44,6 +47,27 @@ function createFakeStripe(knownTaxCodes = ['txcd_10000000']) {
         return next
       },
     },
+    billingPortal: {
+      configurations: {
+        async list(params: { active?: boolean; limit?: number; starting_after?: string }) {
+          const data = configurations.filter(function match(c) { return params.active === undefined || c.active === params.active })
+          return { data, has_more: false }
+        },
+        async create(params: Record<string, unknown>, options: { idempotencyKey: string }) {
+          calls.idempotencyKeys.push(options.idempotencyKey)
+          calls.configCreates += 1
+          const config = { metadata: {}, ...params, id: `bpc_${++configSeq}`, active: true } as FakeConfiguration
+          configurations.push(config)
+          return config
+        },
+        async update(id: string, params: Record<string, unknown>) {
+          calls.configUpdates += 1
+          const config = configurations.find(function byId(c) { return c.id === id })!
+          Object.assign(config, params)
+          return config
+        },
+      },
+    },
     prices: {
       async list(params: { lookup_keys: string[]; active: boolean }) {
         return { data: prices.filter(function match(p) { return p.active && p.lookup_key !== null && params.lookup_keys.includes(p.lookup_key) }) }
@@ -61,7 +85,7 @@ function createFakeStripe(knownTaxCodes = ['txcd_10000000']) {
       },
     },
   }
-  return { stripe, products, prices, calls }
+  return { stripe, products, prices, configurations, calls }
 }
 
 describe('syncCatalog', function syncCatalogSuite() {
@@ -104,10 +128,10 @@ describe('syncCatalog', function syncCatalogSuite() {
   it('creates a recurring monthly price with period credits for a plan, once', async function testRecurring() {
     const fake = createFakeStripe()
 
-    const first = await syncCatalog({ stripe: fake.stripe, catalog: [plan] })
-    const second = await syncCatalog({ stripe: fake.stripe, catalog: [plan] })
+    const first = await syncCatalog({ stripe: fake.stripe, catalog: [plan], frontendOrigin: 'http://localhost:3000' })
+    const second = await syncCatalog({ stripe: fake.stripe, catalog: [plan], frontendOrigin: 'http://localhost:3000' })
 
-    expect(first).toHaveLength(2)
+    expect(first).toHaveLength(3)
     expect(second).toEqual([])
     expect(fake.prices).toHaveLength(1)
     expect(fake.prices[0]).toMatchObject({ unit_amount: 1500, lookup_key: 'mako_plan_practice_monthly', recurring: { interval: 'month' }, metadata: { credits_per_period: '4' } })
@@ -115,11 +139,11 @@ describe('syncCatalog', function syncCatalogSuite() {
 
   it('transfers the lookup key to a new recurring price when a plan amount changes', async function testRecurringTransfer() {
     const fake = createFakeStripe()
-    await syncCatalog({ stripe: fake.stripe, catalog: [plan] })
+    await syncCatalog({ stripe: fake.stripe, catalog: [plan], frontendOrigin: 'http://localhost:3000' })
 
-    const changes = await syncCatalog({ stripe: fake.stripe, catalog: [{ ...plan, amount_cents: 1800 }] })
+    const changes = await syncCatalog({ stripe: fake.stripe, catalog: [{ ...plan, amount_cents: 1800 }], frontendOrigin: 'http://localhost:3000' })
 
-    expect(changes).toHaveLength(1)
+    expect(changes).toHaveLength(2)
     expect(fake.prices).toHaveLength(2)
     expect(fake.prices.find(function byKey(p) { return p.lookup_key === 'mako_plan_practice_monthly' })).toMatchObject({ unit_amount: 1800, recurring: { interval: 'month' } })
     expect(fake.prices.find(function old(p) { return p.unit_amount === 1500 })).toMatchObject({ lookup_key: null, active: true })
@@ -140,6 +164,115 @@ describe('syncCatalog', function syncCatalogSuite() {
 
     await expect(syncCatalog({ stripe: fake.stripe, catalog })).rejects.toThrow(/txcd_10000000/)
     expect(fake.products.size).toBe(0)
+  })
+})
+
+describe('portal configuration sync', function portalSuite() {
+  const frontendOrigin = 'http://localhost:3000'
+  const plans = [plan, { ...plan, lookup_key: 'mako_plan_intensive_monthly', display_name: 'Intensive', amount_cents: 3600, credits_per_period: 12 }]
+
+  it('creates one Mako-managed configuration with the spec settings', async function testCreate() {
+    const fake = createFakeStripe()
+
+    await syncCatalog({ stripe: fake.stripe, catalog: [...catalog, ...plans], frontendOrigin })
+
+    expect(fake.configurations).toHaveLength(1)
+    const [config] = fake.configurations
+    const priceId = function priceId(key: string) { return fake.prices.find(function byKey(p) { return p.lookup_key === key })?.id }
+    expect(config.metadata).toEqual({ mako_managed: 'true' })
+    expect(config.default_return_url).toBe('http://localhost:3000/billing')
+    expect(config.business_profile).toEqual({ headline: expect.any(String) })
+    expect(config.features).toMatchObject({
+      customer_update: { enabled: true, allowed_updates: ['email'] },
+      invoice_history: { enabled: true },
+      payment_method_update: { enabled: true },
+      subscription_cancel: { enabled: true, mode: 'at_period_end', cancellation_reason: { enabled: true } },
+      subscription_update: {
+        enabled: true,
+        default_allowed_updates: ['price'],
+        proration_behavior: 'none',
+        schedule_at_period_end: { conditions: [{ type: 'decreasing_item_amount' }] },
+        products: [
+          { product: 'mako_plan_practice_monthly', prices: [priceId('mako_plan_practice_monthly')] },
+          { product: 'mako_plan_intensive_monthly', prices: [priceId('mako_plan_intensive_monthly')] },
+        ],
+      },
+    })
+    expect(fake.calls.idempotencyKeys.every(Boolean)).toBe(true)
+  })
+
+  it('creates and updates nothing on a second run', async function testNoop() {
+    const fake = createFakeStripe()
+    await syncCatalog({ stripe: fake.stripe, catalog: plans, frontendOrigin })
+
+    const changes = await syncCatalog({ stripe: fake.stripe, catalog: plans, frontendOrigin })
+
+    expect(changes).toEqual([])
+    expect(fake.calls.configCreates).toBe(1)
+    expect(fake.calls.configUpdates).toBe(0)
+  })
+
+  it('updates the same configuration in place when a plan price changes', async function testUpdate() {
+    const fake = createFakeStripe()
+    await syncCatalog({ stripe: fake.stripe, catalog: plans, frontendOrigin })
+    const raised = plans.map(function raise(item) { return item.lookup_key === 'mako_plan_practice_monthly' ? { ...item, amount_cents: 1800 } : item })
+
+    await syncCatalog({ stripe: fake.stripe, catalog: raised, frontendOrigin })
+
+    expect(fake.configurations).toHaveLength(1)
+    expect(fake.calls.configUpdates).toBe(1)
+    const newPrice = fake.prices.find(function byKey(p) { return p.lookup_key === 'mako_plan_practice_monthly' })
+    expect(JSON.stringify(fake.configurations[0].features)).toContain(newPrice!.id)
+  })
+
+  it('repairs drifted settings on an existing managed configuration', async function testDrift() {
+    const fake = createFakeStripe()
+    await syncCatalog({ stripe: fake.stripe, catalog: plans, frontendOrigin })
+    Object.assign(fake.configurations[0], { default_return_url: 'https://elsewhere.example/billing' })
+
+    await syncCatalog({ stripe: fake.stripe, catalog: plans, frontendOrigin })
+
+    expect(fake.calls.configUpdates).toBe(1)
+    expect(fake.configurations[0].default_return_url).toBe('http://localhost:3000/billing')
+  })
+
+  it('leaves configurations that are not Mako-managed alone and creates its own', async function testForeign() {
+    const fake = createFakeStripe()
+    fake.configurations.push({ id: 'bpc_foreign', active: true, metadata: {} })
+
+    await syncCatalog({ stripe: fake.stripe, catalog: plans, frontendOrigin })
+
+    expect(fake.configurations).toHaveLength(2)
+    expect(fake.calls.configUpdates).toBe(0)
+  })
+
+  it('skips the portal step for a packs-only catalog', async function testPacksOnly() {
+    const fake = createFakeStripe()
+
+    await syncCatalog({ stripe: fake.stripe, catalog })
+
+    expect(fake.calls.configCreates).toBe(0)
+  })
+
+  it('fails before changing anything when plans need a portal but FRONTEND_ORIGIN is missing', async function testMissingOrigin() {
+    const fake = createFakeStripe()
+
+    await expect(syncCatalog({ stripe: fake.stripe, catalog: plans })).rejects.toThrow(/FRONTEND_ORIGIN/)
+    expect(fake.products.size).toBe(0)
+  })
+})
+
+describe('assertFrontendOrigin', function originSuite() {
+  it('returns the origin without a trailing slash', function testValid() {
+    expect(assertFrontendOrigin('http://localhost:3000/')).toBe('http://localhost:3000')
+    expect(assertFrontendOrigin(' https://app.example.com ')).toBe('https://app.example.com')
+  })
+
+  it('fails clearly when missing or not an http(s) origin', function testInvalid() {
+    expect(() => assertFrontendOrigin(undefined)).toThrow(/FRONTEND_ORIGIN is not set/)
+    expect(() => assertFrontendOrigin('  ')).toThrow(/FRONTEND_ORIGIN is not set/)
+    expect(() => assertFrontendOrigin('not a url')).toThrow(/FRONTEND_ORIGIN/)
+    expect(() => assertFrontendOrigin('ftp://example.com')).toThrow(/FRONTEND_ORIGIN/)
   })
 })
 
