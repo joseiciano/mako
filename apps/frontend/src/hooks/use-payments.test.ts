@@ -11,6 +11,9 @@ import {
   creditPackagesQueryKey,
   fetchCheckoutSessionStatus,
   fetchCreditPackages,
+  fetchPlans,
+  isSubscriptionExistsError,
+  plansQueryKey,
   useCheckoutSessionStatus,
   useCreateCheckoutSession,
   useCreditPackages,
@@ -351,5 +354,65 @@ describe('use-payments data layer', function usePaymentsSuite() {
         return new Response(JSON.stringify({ url: 'not-a-url' }), { status: 200 })
       }),
     ).rejects.toThrow()
+  })
+
+  it('exports a stable plans query key', function run() {
+    expect(plansQueryKey).toEqual(['payments', 'plans'])
+  })
+
+  it('fetches the plans via GET and parses the list', async function run() {
+    vi.stubEnv('VITE_API_BASE_URL', '')
+    vi.stubEnv('VITE_AUTH_BASE_URL', 'https://api.test.local/api/auth')
+    const body = {
+      plans: [
+        {
+          lookup_key: 'mako_plan_practice_monthly',
+          display_name: 'Practice',
+          amount_cents: 1500,
+          credits_per_period: 4,
+          interval: 'month',
+        },
+      ],
+    }
+
+    const result = await fetchPlans(async function mockFetch(input) {
+      expect(input).toBe('https://api.test.local/api/payments/plans')
+      return new Response(JSON.stringify(body), { status: 200 })
+    })
+
+    expect(result).toEqual(body)
+  })
+
+  it('rejects plan payloads that diverge from the shared schema', async function run() {
+    await expect(
+      fetchPlans(async function mockFetch() {
+        return new Response(JSON.stringify({ plans: [{ lookup_key: 'x' }] }), { status: 200 })
+      }),
+    ).rejects.toThrow()
+  })
+
+  it('surfaces the backend message for a failed plans fetch', async function run() {
+    await expect(
+      fetchPlans(async function mockFetch() {
+        return new Response(JSON.stringify({ error: 'Plans unavailable' }), { status: 503 })
+      }),
+    ).rejects.toThrow('Plans unavailable')
+  })
+
+  it('throws an ApiError recognised as subscription_exists for a checkout 409', async function run() {
+    const failure = await createCheckoutSession(
+      { lookup_key: 'mako_plan_practice_monthly' },
+      async function mockFetch() {
+        return new Response(JSON.stringify({ error: 'subscription_exists' }), { status: 409 })
+      },
+    ).catch(function capture(error: unknown) {
+      return error
+    })
+
+    expect(failure).toBeInstanceOf(ApiError)
+    expect(isSubscriptionExistsError(failure)).toBe(true)
+    expect(isSubscriptionExistsError(new ApiError('subscription_exists', 500))).toBe(false)
+    expect(isSubscriptionExistsError(new ApiError('Other', 409))).toBe(false)
+    expect(isSubscriptionExistsError(new Error('subscription_exists'))).toBe(false)
   })
 })

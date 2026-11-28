@@ -4,6 +4,7 @@ import type {
   CreateCheckoutSessionResponse,
   CreatePortalSessionResponse,
   CreditPackageListResponse,
+  SubscriptionPlanListResponse,
   SubscriptionStateResponse,
 } from '@mako/shared'
 import {
@@ -12,6 +13,7 @@ import {
   createCheckoutSessionResponseSchema,
   createPortalSessionResponseSchema,
   creditPackageListResponseSchema,
+  subscriptionPlanListResponseSchema,
   subscriptionStateResponseSchema,
 } from '@mako/shared'
 import {
@@ -39,6 +41,17 @@ export function useCreditPackages(): UseQueryResult<
     queryKey: creditPackagesQueryKey,
     queryFn: function getCreditPackagesQuery({ signal }) {
       return fetchCreditPackages(fetch, signal)
+    },
+  })
+}
+
+export const plansQueryKey = ['payments', 'plans'] as const
+
+export function usePlans(): UseQueryResult<SubscriptionPlanListResponse, Error> {
+  return useQuery({
+    queryKey: plansQueryKey,
+    queryFn: function getPlansQuery({ signal }) {
+      return fetchPlans(fetch, signal)
     },
   })
 }
@@ -127,6 +140,33 @@ export async function fetchCreditPackages(
   return creditPackageListResponseSchema.parse(payload)
 }
 
+export async function fetchPlans(
+  fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
+): Promise<SubscriptionPlanListResponse> {
+  const response = await fetchImpl(
+    createApiUrl('/api/payments/plans'),
+    createApiRequestInit({ headers: demoSessionHeaders, signal }),
+  )
+
+  const payload = await parseResponse(response)
+
+  if (!response.ok) {
+    throw new Error(readErrorMessage(payload, 'Unable to load plans.'))
+  }
+
+  return subscriptionPlanListResponseSchema.parse(payload)
+}
+
+/** The checkout call answers 409 `{ error: 'subscription_exists' }` for a user with a live plan. */
+export function isSubscriptionExistsError(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 409 &&
+    error.message === 'subscription_exists'
+  )
+}
+
 export async function createCheckoutSession(
   payload: CreateCheckoutSessionRequest,
   fetchImpl: typeof fetch = fetch,
@@ -148,8 +188,9 @@ export async function createCheckoutSession(
   const responsePayload = await parseResponse(response)
 
   if (!response.ok) {
-    throw new Error(
+    throw new ApiError(
       readErrorMessage(responsePayload, 'Unable to start your purchase.'),
+      response.status,
     )
   }
 
