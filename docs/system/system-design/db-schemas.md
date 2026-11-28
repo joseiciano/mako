@@ -34,6 +34,7 @@ The `"user"` schema extends the default **Better Auth** requirements to include 
 - **`free_ai_interviews`**: `integer` (Default: 1) - Remaining free AI-led interviews.
 - **`companies`**: `boolean` (Default: false) - Flag indicating if the user is authorized to conduct interviews. This is the verified-interviewer eligibility flag: an admin approval of an interviewer application sets `companies = true`. It is distinct from the `user_companies` employment history table.
 - **`isAdmin`**: `boolean` (Not Null, Default: false) - Server-owned admin flag. Better Auth registers it with `input: false`; there is no client write path. Set only through the SQL runbook in `docs/operations/admin-access.md`.
+- **`stripe_customer_id`**: `text` (Optional) - ID of the user's single Stripe Customer, created on first need and never overwritten once set.
 - **`createdAt`**: `timestamptz` - Account creation date.
 - **`updatedAt`**: `timestamptz` - Last profile update.
 - **`deleted_at`**: `timestamptz`
@@ -41,6 +42,7 @@ The `"user"` schema extends the default **Better Auth** requirements to include 
 Constraints:
 
 - `email` is unique.
+- `stripe_customer_id` is unique where it is not null (index `idx_user_stripe_customer_id`).
 - `credits >= 0`
 - `free_standard_interviews >= 0`
 - `free_ai_interviews >= 0`
