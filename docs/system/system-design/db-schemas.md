@@ -346,6 +346,31 @@ Indexes:
 - `idx_credit_transactions_stripe_source_id` unique on (`stripe_source_id`)
 - `idx_credit_transactions_user_id_created_at` on (`user_id`, `created_at DESC`)
 
+### Stripe_Subscriptions
+
+Postgres mirror of each user's Stripe subscriptions, upserted from the subscription retrieved from Stripe after `customer.subscription.*` and `subscription_schedule.*` webhooks. The billing page reads this table and never calls Stripe.
+
+- **`id`**: `text` (Primary Key) - Stripe subscription ID.
+- **`user_id`**: `uuid` (Foreign Key -> `"user".id`)
+- **`stripe_customer_id`**: `text` - Stripe Customer that owns the subscription.
+- **`lookup_key`**: `text` - Catalog lookup key of the subscribed plan price.
+- **`status`**: `text` - Stripe subscription status.
+- **`current_period_end`**: `timestamptz` - End of the current period, read from the subscription item.
+- **`cancel_at_period_end`**: `boolean`
+- **`scheduled_lookup_key`**: `text` (Nullable) - Plan the next schedule phase switches to, such as a portal downgrade; null when no change is scheduled.
+- **`created_at`**: `timestamptz`
+- **`updated_at`**: `timestamptz`
+
+Constraints:
+
+- `status IN ('incomplete', 'incomplete_expired', 'trialing', 'active', 'past_due', 'canceled', 'unpaid', 'paused')`.
+- A user has at most one live row. Live statuses are `incomplete`, `trialing`, `active`, `past_due`, `unpaid`, `paused`.
+
+Indexes:
+
+- `idx_stripe_subscriptions_live_user` unique on (`user_id`) where `status` is a live status
+- `idx_stripe_subscriptions_stripe_customer_id` on (`stripe_customer_id`)
+
 ### Premium_Interviewer_Slots
 
 Verified-interviewer premium booking inventory: exact 60-minute slots published by verified interviewers as free inventory for the first-to-claim marketplace. **No database defaults** on any column; writers generate the `id` UUID with `crypto.randomUUID()` and supply `status`, `created_at`, and `updated_at` from trusted application code.
