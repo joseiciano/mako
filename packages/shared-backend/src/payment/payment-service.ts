@@ -14,12 +14,12 @@ export type PaymentServiceOptions = {
   /** Local only: fulfill from the event's embedded line items instead of retrieving the session. */
   trustEventLineItems?: boolean
   /** Keeps stripe_subscriptions in step with Stripe; subscription events are acknowledged without it. */
-  subscriptionSync?: Pick<SubscriptionSync, 'syncFromEvent'>
+  subscriptionSync?: Pick<SubscriptionSync, 'syncFromEvent' | 'syncSubscription'>
 }
 
 export class PaymentService {
   private readonly fulfillment: CheckoutFulfillment
-  private readonly subscriptionSync: Pick<SubscriptionSync, 'syncFromEvent'> | null
+  private readonly subscriptionSync: Pick<SubscriptionSync, 'syncFromEvent' | 'syncSubscription'> | null
 
   constructor(
     private readonly stripe: Stripe,
@@ -85,6 +85,10 @@ export class PaymentService {
     event: Stripe.CheckoutSessionCompletedEvent | Stripe.CheckoutSessionAsyncPaymentSucceededEvent | Stripe.CheckoutSessionAsyncPaymentFailedEvent,
   ): Promise<void> {
     const session = event.data.object
+    if (session.mode === 'subscription') {
+      await this.handleSubscriptionCheckout(event.type, session)
+      return
+    }
     if (session.mode !== 'payment') {
       return
     }
@@ -103,6 +107,23 @@ export class PaymentService {
     }
 
     await this.fulfillment.fulfill(session)
+  }
+
+  /**
+   * Subscription-mode sessions never grant: the first paid invoice does. The
+   * completed event only refreshes stored subscription state so /billing
+   * updates before the subscription events arrive.
+   */
+  private async handleSubscriptionCheckout(eventType: string, session: Stripe.Checkout.Session): Promise<void> {
+    if (eventType !== 'checkout.session.completed') {
+      return
+    }
+    const subscriptionId = typeof session.subscription === 'string' ? session.subscription : session.subscription?.id
+    if (!subscriptionId) {
+      this.logger.info('checkout.session.subscription_missing', { sessionId: session.id })
+      return
+    }
+    await this.subscriptionSync?.syncSubscription(subscriptionId)
   }
 
   private async handlePaymentIntentSucceeded(event: Stripe.Event): Promise<void> {

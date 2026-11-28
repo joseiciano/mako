@@ -409,7 +409,6 @@ describe('PaymentService checkout webhook dispatch', function checkoutDispatchSu
   })
 
   it.each([
-    'checkout.session.completed',
     'checkout.session.async_payment_succeeded',
     'checkout.session.async_payment_failed',
   ])('%s with a non-payment mode is acknowledged and ignored', async function testNonPayment(type) {
@@ -420,6 +419,121 @@ describe('PaymentService checkout webhook dispatch', function checkoutDispatchSu
     expect(creditService.grantCredits).not.toHaveBeenCalled()
     expect(retrieve).not.toHaveBeenCalled()
     expect(logger.error).not.toHaveBeenCalled()
+  })
+
+  describe('subscription-mode checkout.session.completed', function subscriptionCompletedSuite() {
+    function setupSubscriptionCompleted(object: Record<string, unknown>) {
+      const retrieve = vi.fn()
+      const stripe = createMockStripe({ checkout: { sessions: { retrieve } } } as unknown as Partial<Stripe>)
+      const creditService = createMockCreditService()
+      const logger = { info: vi.fn(), error: vi.fn() }
+      const subscriptionSync = {
+        syncFromEvent: vi.fn(),
+        syncSubscription: vi.fn().mockResolvedValue('synced'),
+      }
+      vi.mocked(stripe.webhooks.constructEventAsync).mockResolvedValue({
+        type: 'checkout.session.completed',
+        data: { object },
+      } as unknown as Stripe.Event)
+      const service = new PaymentService(stripe, creditService, CREDIT_PACKAGES, logger, {
+        subscriptionSync: subscriptionSync as never,
+      })
+      return { service, creditService, logger, retrieve, subscriptionSync }
+    }
+
+    const subSession = (overrides: Record<string, unknown> = {}) =>
+      checkoutSession({
+        mode: 'subscription',
+        subscription: 'sub_1',
+        metadata: { user_id: 'user-1', lookup_key: 'mako_plan_practice_monthly', kind: 'subscription_plan' },
+        line_items: { data: [{ price: { lookup_key: 'mako_plan_practice_monthly' }, quantity: 1 }] },
+        amount_total: 1500,
+        ...overrides,
+      })
+
+    it('grants nothing and syncs the session subscription', async function testSync() {
+      const { service, creditService, retrieve, subscriptionSync } = setupSubscriptionCompleted(subSession())
+
+      await webhook(service)
+
+      expect(subscriptionSync.syncSubscription).toHaveBeenCalledWith('sub_1')
+      expect(creditService.grantCredits).not.toHaveBeenCalled()
+      expect(retrieve).not.toHaveBeenCalled()
+    })
+
+    it('syncs an expanded subscription object by its id', async function testExpanded() {
+      const { service, subscriptionSync } = setupSubscriptionCompleted(subSession({ subscription: { id: 'sub_9' } }))
+
+      await webhook(service)
+
+      expect(subscriptionSync.syncSubscription).toHaveBeenCalledWith('sub_9')
+    })
+
+    it('acknowledges a session without a subscription and grants nothing', async function testNoSubscription() {
+      const { service, creditService, logger, subscriptionSync } = setupSubscriptionCompleted(subSession({ subscription: null }))
+
+      await expect(webhook(service)).resolves.toBeUndefined()
+
+      expect(subscriptionSync.syncSubscription).not.toHaveBeenCalled()
+      expect(creditService.grantCredits).not.toHaveBeenCalled()
+      expect(logger.info).toHaveBeenCalledWith('checkout.session.subscription_missing', expect.objectContaining({ sessionId: 'cs_test_1' }))
+    })
+
+    it('acknowledges an unmapped or unrecognized subscription without throwing', async function testUnmapped() {
+      for (const outcome of ['unmapped', 'unrecognized_plan', 'duplicate_live']) {
+        const { service, creditService, subscriptionSync } = setupSubscriptionCompleted(subSession())
+        subscriptionSync.syncSubscription.mockResolvedValue(outcome)
+
+        await expect(webhook(service)).resolves.toBeUndefined()
+        expect(creditService.grantCredits).not.toHaveBeenCalled()
+      }
+    })
+
+    it('rejects when the sync fails transiently so the webhook returns 5xx', async function testTransient() {
+      const { service, creditService, subscriptionSync } = setupSubscriptionCompleted(subSession())
+      subscriptionSync.syncSubscription.mockRejectedValue(new Error('stripe 503'))
+
+      await expect(webhook(service)).rejects.toThrow('stripe 503')
+      expect(creditService.grantCredits).not.toHaveBeenCalled()
+    })
+
+    it('acknowledges the session without sync wiring and grants nothing', async function testNoSyncWiring() {
+      const { service, creditService } = setupDispatch('checkout.session.completed', subSession())
+
+      await expect(webhook(service)).resolves.toBeUndefined()
+      expect(creditService.grantCredits).not.toHaveBeenCalled()
+    })
+
+    it('does not sync on async payment events', async function testAsync() {
+      const { service, subscriptionSync } = setupSubscriptionCompleted(subSession())
+      const stripe = (service as unknown as { stripe: Stripe }).stripe
+      vi.mocked(stripe.webhooks.constructEventAsync).mockResolvedValue({
+        type: 'checkout.session.async_payment_succeeded',
+        data: { object: subSession() },
+      } as unknown as Stripe.Event)
+
+      await webhook(service)
+
+      expect(subscriptionSync.syncSubscription).not.toHaveBeenCalled()
+    })
+  })
+
+  it('a payment-mode session priced with a plan key never reaches a grant', async function testPlanKeyOnPackPath() {
+    const planSession = checkoutSession({
+      metadata: { user_id: 'user-1', lookup_key: 'mako_plan_practice_monthly', kind: 'subscription_plan' },
+      line_items: { data: [{ price: { lookup_key: 'mako_plan_practice_monthly' }, quantity: 1 }] },
+      amount_total: 1500,
+    })
+    const { service, creditService, logger, retrieve } = setupDispatch('checkout.session.completed', planSession)
+    retrieve.mockResolvedValue(planSession)
+
+    await expect(webhook(service)).resolves.toBeUndefined()
+
+    expect(creditService.grantCredits).not.toHaveBeenCalled()
+    expect(logger.error).toHaveBeenCalledWith(
+      'checkout.session.unfulfillable',
+      expect.objectContaining({ reason: 'unknown_lookup_key' }),
+    )
   })
 
   it('an unfulfillable session resolves without throwing and logs the error', async function testUnfulfillable() {
