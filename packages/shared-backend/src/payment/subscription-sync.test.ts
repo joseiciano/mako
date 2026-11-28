@@ -129,8 +129,8 @@ describe('SubscriptionSync', function subscriptionSyncSuite() {
   })
 
   it('uses an expanded phase price without another Stripe call', async function testExpandedPrice() {
-    const phases = schedule().phases
-    phases[1].items = [{ price: { id: 'price_i', lookup_key: 'mako_plan_intensive_monthly' } }]
+    const [current, next] = schedule().phases
+    const phases = [current, { ...next, items: [{ price: { id: 'price_i', lookup_key: 'mako_plan_intensive_monthly' } }] }]
     const { sync, upsert, priceRetrieve } = setup({ sub: subscription({ schedule: schedule({ phases }) }) })
 
     await sync.syncSubscription('sub_1')

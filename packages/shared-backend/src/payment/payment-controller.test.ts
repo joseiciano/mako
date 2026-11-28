@@ -155,7 +155,6 @@ describe('POST /api/payments/webhook', function webhookRouteSuite() {
     registerPaymentController(app, {
       createService: () => ({ handleWebhook }) as unknown as PaymentService,
       createCheckoutService: () => ({}) as CheckoutService,
-    createSubscriptionService: () => ({}) as SubscriptionService,
       createSubscriptionService: () => ({}) as SubscriptionService,
       resolveSession: () => null,
       getWebhookSecret: () => 'whsec_test',
