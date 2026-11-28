@@ -131,4 +131,22 @@ describe('billing-checkout-dumb presentation', function billingCheckoutDumbSuite
     expect(screen.getByRole('button', { name: /^done$/i })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /cancel purchase/i })).not.toBeInTheDocument()
   })
+
+  it('shows a processing message for a delayed payment, without the on-the-way or refresh-later text', function run() {
+    render(<BillingCheckoutDumb {...baseProps} status="pending-fulfillment" fulfillment="processing" />)
+    const region = screen.getByRole('status')
+    expect(region).toHaveTextContent('Your payment is processing. Credits are added once it settles.')
+    expect(region).not.toHaveTextContent(/on the way/i)
+    expect(region).not.toHaveTextContent(/refresh later/i)
+  })
+
+  it('shows credits added without a balance when none is known yet', function run() {
+    render(<BillingCheckoutDumb {...baseProps} status="pending-fulfillment" fulfillment="updated" />)
+    expect(screen.getByRole('status')).toHaveTextContent(/^Credits added\.$/)
+  })
+
+  it('labels the return-view button Dismiss when the dismissLabel is set', function run() {
+    render(<BillingCheckoutDumb {...baseProps} status="failed" cancelLabel="Dismiss" />)
+    expect(screen.getByRole('button', { name: /^dismiss$/i })).toBeInTheDocument()
+  })
 })

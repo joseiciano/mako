@@ -1,8 +1,11 @@
+import type { CheckoutSessionStatusResponse } from '@mako/shared'
 import { useQueryClient } from '@tanstack/react-query'
+import { useEffect } from 'react'
+import { useAccount } from '#/hooks/use-account'
 import { useFulfillmentPolling } from '#/hooks/use-fulfillment-polling'
 import { useCheckoutSessionStatus } from '#/hooks/use-payments'
 import { refreshBillingQueries } from '#/lib/refresh-billing-queries'
-import { BillingCheckoutDumb } from './billing-checkout-dumb'
+import { BillingCheckoutDumb, type FulfillmentView } from './billing-checkout-dumb'
 import type { CheckoutStatus } from './billing-checkout-state'
 
 export type BillingCheckoutReturnProps = {
@@ -24,15 +27,42 @@ const OPEN_SESSION_NOTICE =
 export function BillingCheckoutReturn(props: BillingCheckoutReturnProps) {
   const queryClient = useQueryClient()
   const sessionQuery = useCheckoutSessionStatus(props.sessionId)
+  const account = useAccount()
 
   const status = deriveReturnStatus(sessionQuery)
-  const polling = useFulfillmentPolling({ enabled: status === 'pending-fulfillment' })
+  const settlement = sessionQuery.data ? deriveSettlement(sessionQuery.data) : undefined
+  const polling = useFulfillmentPolling({
+    enabled: status === 'pending-fulfillment' && settlement === 'awaiting-credits',
+  })
+
+  // The grant already happened, so only the page's balance and history may be stale.
+  useEffect(
+    function refreshWhenAlreadyFulfilled() {
+      if (settlement === 'fulfilled') {
+        void refreshBillingQueries(queryClient)
+      }
+    },
+    [settlement, queryClient],
+  )
+
+  const fulfillment: FulfillmentView | undefined =
+    settlement === 'fulfilled'
+      ? 'updated'
+      : settlement === 'processing'
+        ? 'processing'
+        : polling.phase
 
   return (
     <BillingCheckoutDumb
       status={status}
       message={returnMessage(status, sessionQuery.error)}
-      onCancel={props.onDismiss}
+      cancelLabel="Dismiss"
+      onCancel={function handleDismiss() {
+        if (status === 'pending-fulfillment') {
+          void refreshBillingQueries(queryClient)
+        }
+        props.onDismiss()
+      }}
       onRetry={function handleRetry() {
         if (status === 'failed') {
           void sessionQuery.refetch()
@@ -43,10 +73,24 @@ export function BillingCheckoutReturn(props: BillingCheckoutReturnProps) {
       onRefreshBalance={function handleRefresh() {
         void refreshBillingQueries(queryClient)
       }}
-      fulfillment={polling.phase}
-      credits={polling.credits}
+      fulfillment={fulfillment}
+      credits={settlement === 'fulfilled' ? account.data?.credits : polling.credits}
     />
   )
+}
+
+type Settlement = 'fulfilled' | 'processing' | 'awaiting-credits'
+
+// Only meaningful for a complete session. `unpaid` is a delayed payment method
+// (for example a bank debit) that has not settled, so credits are not on the way yet.
+function deriveSettlement(data: CheckoutSessionStatusResponse): Settlement | undefined {
+  if (data.status !== 'complete') {
+    return undefined
+  }
+  if (data.payment_status === 'unpaid') {
+    return 'processing'
+  }
+  return data.fulfilled ? 'fulfilled' : 'awaiting-credits'
 }
 
 function deriveReturnStatus(

@@ -15,11 +15,16 @@ export type BillingCheckoutDumbProps = {
   onRefreshBalance?: () => void
   /** Renders the Stripe checkout form. Mounted outside the status switch. */
   renderForm?: () => ReactNode
-  /** Where balance polling stands, for `pending-fulfillment`. */
-  fulfillment?: FulfillmentPhase
+  /** Where fulfillment stands, for `pending-fulfillment`. */
+  fulfillment?: FulfillmentView
+  /** Replaces the default "Cancel purchase" label on the header control. */
+  cancelLabel?: string
   /** Balance once fulfillment landed. */
   credits?: number
 }
+
+/** Polling phases, plus a delayed payment method that has not settled yet. */
+export type FulfillmentView = FulfillmentPhase | 'processing'
 
 type ViewStatus = BillingCheckoutDumbProps['status']
 
@@ -114,7 +119,7 @@ export function BillingCheckoutDumb(props: BillingCheckoutDumbProps) {
             onClick={props.onCancel}
             type="button"
           >
-            {props.status === 'pending-fulfillment' ? 'Done' : 'Cancel purchase'}
+            {props.status === 'pending-fulfillment' ? 'Done' : (props.cancelLabel ?? 'Cancel purchase')}
           </button>
         )}
       </div>
@@ -256,14 +261,18 @@ function renderFulfillment(
     >
       <p aria-live="polite" className="text-pretty text-sm text-amber-200" role="status">
         {phase === 'polling' && 'Payment received, credits on the way.'}
-        {phase === 'updated' &&
+        {phase === 'processing' &&
+          'Your payment is processing. Credits are added once it settles.'}
+        {phase === 'updated' && props.credits === undefined && 'Credits added.'}
+        {phase === 'updated' && props.credits !== undefined && (
           <>
             Credits added. Your balance is{' '}
-            <span className="tabular-nums">{props.credits ?? 0}</span> credits.
-          </>}
+            <span className="tabular-nums">{props.credits}</span> credits.
+          </>
+        )}
         {phase === 'timed-out' && 'Payment received. Your credits are on the way; refresh later.'}
       </p>
-      {phase === 'timed-out' && (
+      {(phase === 'timed-out' || phase === 'processing') && (
         <button
           className="mt-3 inline-flex rounded-md border border-amber-400 px-3 py-1.5 text-sm font-medium text-amber-200 transition hover:bg-amber-500/20"
           onClick={props.onRefreshBalance}

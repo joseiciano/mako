@@ -179,13 +179,13 @@ describe('use-payments data layer', function usePaymentsSuite() {
         )
         expect(init?.method).toBeUndefined()
         return new Response(
-          JSON.stringify({ status: 'complete', payment_status: 'paid' }),
+          JSON.stringify({ status: 'complete', payment_status: 'paid', fulfilled: true }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         )
       },
     )
 
-    expect(result).toEqual({ status: 'complete', payment_status: 'paid' })
+    expect(result).toEqual({ status: 'complete', payment_status: 'paid', fulfilled: true })
   })
 
   it('surfaces a 404 for another user\'s session as an error', async function run() {
@@ -202,7 +202,7 @@ describe('use-payments data layer', function usePaymentsSuite() {
   it('rejects status payloads that diverge from the shared schema', async function run() {
     await expect(
       fetchCheckoutSessionStatus('cs_x', async function mockFetch() {
-        return new Response(JSON.stringify({ status: 'weird', payment_status: 'paid' }), {
+        return new Response(JSON.stringify({ status: 'weird', payment_status: 'paid', fulfilled: true }), {
           status: 200,
           headers: { 'content-type': 'application/json' },
         })
