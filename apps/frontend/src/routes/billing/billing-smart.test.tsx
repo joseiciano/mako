@@ -505,6 +505,22 @@ describe('billing-smart subscription wiring', function billingSmartSubscriptionS
     expect(assignMock).toHaveBeenCalledWith('https://billing.stripe.com/p/session/abc')
   })
 
+  it('refuses a non-https portal URL and shows the generic error', function run() {
+    const mutate = vi.fn(function mutateImpl(_variables: unknown, options?: { onSuccess?: (data: { url: string }) => void }) {
+      options?.onSuccess?.({ url: 'javascript:alert(1)' })
+    })
+    mockSubscriptionQuery({ data: { subscription: subscriptionFixture() } })
+    mockPortalMutation({ mutate })
+
+    render(<BillingSmart />)
+    fireEvent.click(screen.getByRole('button', { name: 'Manage subscription' }))
+
+    expect(assignMock).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'We could not open subscription management. Try again in a moment.',
+    )
+  })
+
   it('does not redirect before the portal session resolves', function run() {
     mockSubscriptionQuery({ data: { subscription: subscriptionFixture() } })
     mockPortalMutation({ mutate: vi.fn() })

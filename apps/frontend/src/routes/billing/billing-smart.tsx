@@ -11,7 +11,7 @@ import { formatCentsToUsd } from '#/lib/format-currency'
 import { BillingCheckoutReturn } from './billing-checkout-return-smart'
 import { BillingCheckout } from './billing-checkout-smart'
 import { BillingDumb } from './billing-dumb'
-import { describePortalError } from './billing-portal-error'
+import { describePortalError, PORTAL_GENERIC_ERROR } from './billing-portal-error'
 
 export type BillingSmartProps = {
   /** Checkout Session id from `?session_id=` after a Stripe redirect. */
@@ -30,6 +30,7 @@ export function BillingSmart(props: BillingSmartProps) {
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false)
   // Kept in state so the return view survives the parameter being removed.
   const [returnSessionId, setReturnSessionId] = useState(props.returnSessionId)
+  const [portalUrlRejected, setPortalUrlRejected] = useState(false)
   const returnHandledRef = useRef(false)
 
   useEffect(function clearReturnParameter() {
@@ -72,8 +73,13 @@ export function BillingSmart(props: BillingSmartProps) {
   }
 
   function handleManageSubscription() {
+    setPortalUrlRejected(false)
     portalSession.mutate(undefined, {
       onSuccess: function openPortal(session) {
+        if (!isHttpsUrl(session.url)) {
+          setPortalUrlRejected(true)
+          return
+        }
         window.location.assign(session.url)
       },
     })
@@ -120,10 +126,15 @@ export function BillingSmart(props: BillingSmartProps) {
         subscriptionQuery.isError ? subscriptionQuery.error.message : undefined
       }
       isRetryingSubscription={subscriptionQuery.isFetching}
-      onRetrySubscription={subscriptionQuery.refetch}
+      onRetrySubscription={function retrySubscription() {
+        void subscriptionQuery.refetch()
+      }}
       onManageSubscription={handleManageSubscription}
       isManagingSubscription={portalSession.isPending}
-      manageSubscriptionError={describePortalError(portalSession.error)}
+      manageSubscriptionError={
+        describePortalError(portalSession.error) ??
+        (portalUrlRejected ? PORTAL_GENERIC_ERROR : undefined)
+      }
       transactions={transactionsQuery.data?.transactions}
       transactionsTotal={transactionsQuery.data?.total}
       transactionsLoading={transactionsQuery.isPending}
@@ -162,4 +173,12 @@ export function BillingSmart(props: BillingSmartProps) {
       }
     />
   )
+}
+
+function isHttpsUrl(value: string): boolean {
+  try {
+    return new URL(value).protocol === 'https:'
+  } catch {
+    return false
+  }
 }

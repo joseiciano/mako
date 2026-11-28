@@ -46,4 +46,9 @@ describe('createPortalSessionResponseSchema', function portalSchemaSuite() {
     expect(createPortalSessionResponseSchema.safeParse({}).success).toBe(false)
     expect(createPortalSessionResponseSchema.safeParse({ url: 'not a url' }).success).toBe(false)
   })
+
+  it('rejects any url that is not https', function testPortalProtocol() {
+    expect(createPortalSessionResponseSchema.safeParse({ url: 'http://billing.stripe.com/p/session/abc' }).success).toBe(false)
+    expect(createPortalSessionResponseSchema.safeParse({ url: 'javascript:alert(1)' }).success).toBe(false)
+  })
 })

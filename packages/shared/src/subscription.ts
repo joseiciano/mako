@@ -43,6 +43,11 @@ export const subscriptionStateResponseSchema = z.object({
 export type SubscriptionStateResponse = z.infer<typeof subscriptionStateResponseSchema>
 
 export const createPortalSessionResponseSchema = z.object({
-  url: z.string().url(),
+  url: z
+    .string()
+    .url()
+    .refine(function isHttps(value) {
+      return URL.canParse(value) && new URL(value).protocol === 'https:'
+    }, 'The portal URL must use https'),
 })
 export type CreatePortalSessionResponse = z.infer<typeof createPortalSessionResponseSchema>
