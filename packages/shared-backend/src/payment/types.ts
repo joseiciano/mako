@@ -30,6 +30,20 @@ export class StripeCustomerUserNotFoundError extends Error {
   }
 }
 
+export class CheckoutSessionNotFoundError extends Error {
+  constructor(message = 'The requested checkout session was not found.') {
+    super(message)
+    this.name = 'CheckoutSessionNotFoundError'
+  }
+}
+
+export class CheckoutConfigurationError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'CheckoutConfigurationError'
+  }
+}
+
 export class PaymentValidationError extends Error {
   constructor(message: string) {
     super(message)
