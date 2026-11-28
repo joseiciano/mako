@@ -1241,6 +1241,78 @@ describe('payment routes', function () {
     expect(response.status).toBe(401)
   })
 
+  it('rejects unauthenticated subscription requests with 401', async function () {
+    const response = await createApp().request('/api/payments/subscription', {}, {
+      HYPERDRIVE: { connectionString: 'postgres://hyperdrive.local/mako' },
+    })
+    expect(response.status).toBe(401)
+  })
+
+  it('returns the stored subscription from Postgres without calling Stripe', async function () {
+    const createClient = vi.spyOn(sharedBackend, 'createStripeClient')
+    const query = vi.fn().mockResolvedValue({
+      rows: [
+        {
+          id: 'sub_1',
+          user_id: '11111111-1111-4111-8111-111111111111',
+          stripe_customer_id: 'cus_1',
+          lookup_key: 'mako_plan_practice_monthly',
+          status: 'active',
+          current_period_end: '2026-12-28T00:00:00.000Z',
+          cancel_at_period_end: false,
+          scheduled_lookup_key: null,
+        },
+      ],
+    })
+
+    const response = await createApp().request('/api/payments/subscription', {}, { DB: { query } as never })
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      subscription: {
+        lookup_key: 'mako_plan_practice_monthly',
+        display_name: 'Practice',
+        status: 'active',
+        current_period_end: '2026-12-28T00:00:00.000Z',
+        cancel_at_period_end: false,
+        scheduled_lookup_key: null,
+        credits_per_period: 4,
+      },
+    })
+    expect(String(query.mock.calls[0]?.[0])).toContain('FROM stripe_subscriptions')
+    expect(createClient).not.toHaveBeenCalled()
+  })
+
+  it('upserts the retrieved subscription when a customer.subscription.updated webhook arrives', async function () {
+    const retrieve = vi.fn().mockResolvedValue({
+      id: 'sub_1',
+      status: 'active',
+      customer: 'cus_1',
+      metadata: { user_id: 'user-1' },
+      cancel_at_period_end: false,
+      schedule: null,
+      items: { data: [{ current_period_end: 1798416000, price: { id: 'price_p', lookup_key: 'mako_plan_practice_monthly' } }] },
+    })
+    const mockStripe = {
+      ...createMockStripeClient({
+        constructEvent: vi.fn().mockResolvedValue({ type: 'customer.subscription.updated', data: { object: { id: 'sub_1' } } }),
+      }),
+      subscriptions: { retrieve },
+    } as unknown as ReturnType<typeof sharedBackend.createStripeClient>
+    vi.spyOn(sharedBackend, 'createStripeClient').mockReturnValue(mockStripe)
+    const statements: string[] = []
+    const query = vi.fn().mockImplementation(async function run(text: string) {
+      statements.push(text)
+      return { rows: text.includes('stripe_customer_id = $1') ? [{ id: 'user-1' }] : [] }
+    })
+
+    const response = await postWebhook(createApp(), '{}', { DB: { query } as never, STRIPE_WEBHOOK_SECRET: 'whsec_test' })
+
+    expect(response.status).toBe(200)
+    expect(retrieve).toHaveBeenCalledWith('sub_1', { expand: ['schedule'] })
+    expect(statements.some(function isUpsert(text) { return text.includes('INSERT INTO stripe_subscriptions') })).toBe(true)
+  })
+
   it('passes the optional Stripe base URL to the client, and none when unset', async function () {
     const createClient = vi.spyOn(sharedBackend, 'createStripeClient').mockReturnValue(createMockStripeClient())
     await getPaymentPackages(createApp())

@@ -110,6 +110,9 @@ import {
   type StripeClient,
   StripeCustomerRepository,
   StripeCustomerService,
+  SubscriptionRepository,
+  SubscriptionService,
+  SubscriptionSync,
 } from '@mako/shared-backend'
 import type { Context, Next } from 'hono'
 import { Hono } from 'hono'
@@ -538,7 +541,16 @@ export function createApp(): Hono<{ Bindings: WorkerBindings }> {
       )
       return new PaymentService(stripe, creditService, CREDIT_PACKAGES, consolePaymentLogger, {
         trustEventLineItems: Boolean(context.bindings?.STRIPE_API_BASE_URL?.trim()),
+        subscriptionSync: new SubscriptionSync(
+          stripe,
+          new StripeCustomerRepository(queryExecutor),
+          new SubscriptionRepository(queryExecutor),
+          consolePaymentLogger,
+        ),
       })
+    },
+    createSubscriptionService: function createSubscriptionService(context) {
+      return new SubscriptionService(new SubscriptionRepository(createDatabaseQueryExecutor(context.bindings)))
     },
     createCheckoutService: function createCheckoutService(context) {
       const stripe = getStripeClient(context.bindings)
