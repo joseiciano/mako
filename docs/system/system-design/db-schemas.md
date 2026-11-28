@@ -321,7 +321,9 @@ Logs for financial history and credit fulfillment via Stripe.
 
 - **`id`**: `uuid` (Primary Key)
 - **`user_id`**: `uuid` (Foreign Key -> `"user".id`)
-- **`stripe_payment_intent_id`**: `text` (Unique) - Reference for the Stripe transaction.
+- **`stripe_payment_intent_id`**: `text` (Nullable, Unique when set) - PaymentIntent reference. Null for grants that have no PaymentIntent, such as invoice grants.
+- **`stripe_source_id`**: `text` (Unique) - Idempotency key for the grant: the PaymentIntent, Checkout Session, or invoice ID.
+- **`source_type`**: `text` - Kind of `stripe_source_id` ('payment_intent', 'checkout_session', 'invoice').
 - **`amount`**: `integer` - Amount paid in cents.
 - **`credits_granted`**: `integer` - Number of credits added to the user's balance.
 - **`status`**: `text` - Transaction status ('succeeded', 'pending', 'failed').
@@ -329,7 +331,9 @@ Logs for financial history and credit fulfillment via Stripe.
 
 Constraints:
 
-- `stripe_payment_intent_id` is unique across all rows.
+- `stripe_payment_intent_id` is unique across all rows where it is not null.
+- `stripe_source_id` is unique across all rows and not null; existing rows were backfilled from `stripe_payment_intent_id`.
+- `source_type IN ('payment_intent', 'checkout_session', 'invoice')` and not null.
 - `credits_granted >= 0`.
 - `amount >= 0`.
 - `status IN ('succeeded', 'pending', 'failed')`.
@@ -337,6 +341,7 @@ Constraints:
 Indexes:
 
 - `idx_credit_transactions_stripe_payment_intent_id` unique on (`stripe_payment_intent_id`)
+- `idx_credit_transactions_stripe_source_id` unique on (`stripe_source_id`)
 - `idx_credit_transactions_user_id_created_at` on (`user_id`, `created_at DESC`)
 
 ### Premium_Interviewer_Slots
