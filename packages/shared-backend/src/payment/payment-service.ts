@@ -8,14 +8,18 @@ import {
 } from './types'
 import { resolveLegacyPackageId } from './catalog'
 import { CheckoutFulfillment } from './checkout-fulfillment'
+import { isSubscriptionSyncEvent, type SubscriptionSync } from './subscription-sync'
 
 export type PaymentServiceOptions = {
   /** Local only: fulfill from the event's embedded line items instead of retrieving the session. */
   trustEventLineItems?: boolean
+  /** Keeps stripe_subscriptions in step with Stripe; subscription events are acknowledged without it. */
+  subscriptionSync?: Pick<SubscriptionSync, 'syncFromEvent'>
 }
 
 export class PaymentService {
   private readonly fulfillment: CheckoutFulfillment
+  private readonly subscriptionSync: Pick<SubscriptionSync, 'syncFromEvent'> | null
 
   constructor(
     private readonly stripe: Stripe,
@@ -25,6 +29,7 @@ export class PaymentService {
     options: PaymentServiceOptions = {},
   ) {
     this.fulfillment = new CheckoutFulfillment(stripe, creditService, logger, options.trustEventLineItems ?? false)
+    this.subscriptionSync = options.subscriptionSync ?? null
   }
 
   listPackages(): CreditPackage[] {
@@ -65,6 +70,11 @@ export class PaymentService {
 
     if (event.type === 'payment_intent.payment_failed') {
       this.handlePaymentIntentFailed(event)
+      return
+    }
+
+    if (isSubscriptionSyncEvent(event)) {
+      await this.subscriptionSync?.syncFromEvent(event)
       return
     }
 

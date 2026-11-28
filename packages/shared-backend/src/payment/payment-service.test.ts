@@ -303,6 +303,50 @@ describe('PaymentService checkout webhook dispatch', function checkoutDispatchSu
 
   const webhook = (service: PaymentService) => service.handleWebhook('raw-body', 'sig', 'whsec')
 
+  describe('subscription state events', function subscriptionEventsSuite() {
+    function setupSubscriptionDispatch(type: string, object: Record<string, unknown>) {
+      const stripe = createMockStripe()
+      const subscriptionSync = { syncFromEvent: vi.fn().mockResolvedValue(undefined) }
+      vi.mocked(stripe.webhooks.constructEventAsync).mockResolvedValue({ type, data: { object } } as unknown as Stripe.Event)
+      const service = new PaymentService(stripe, createMockCreditService(), CREDIT_PACKAGES, { info() {}, error() {} }, {
+        subscriptionSync: subscriptionSync as never,
+      })
+      return { service, subscriptionSync }
+    }
+
+    it.each([
+      'customer.subscription.created',
+      'customer.subscription.updated',
+      'customer.subscription.deleted',
+      'subscription_schedule.created',
+      'subscription_schedule.updated',
+      'subscription_schedule.released',
+      'subscription_schedule.canceled',
+    ])('%s is handed to the subscription sync', async function testDispatch(type) {
+      const { service, subscriptionSync } = setupSubscriptionDispatch(type, { id: 'sub_1' })
+
+      await webhook(service)
+
+      expect(subscriptionSync.syncFromEvent).toHaveBeenCalledTimes(1)
+      expect(subscriptionSync.syncFromEvent).toHaveBeenCalledWith(expect.objectContaining({ type }))
+    })
+
+    it('propagates a sync failure so the webhook returns 5xx', async function testFailure() {
+      const { service, subscriptionSync } = setupSubscriptionDispatch('customer.subscription.updated', { id: 'sub_1' })
+      subscriptionSync.syncFromEvent.mockRejectedValue(new Error('stripe 503'))
+
+      await expect(webhook(service)).rejects.toThrow('stripe 503')
+    })
+
+    it('does not hand unrelated events to the sync', async function testUnrelated() {
+      const { service, subscriptionSync } = setupSubscriptionDispatch('customer.subscription.paused', { id: 'sub_1' })
+
+      await webhook(service)
+
+      expect(subscriptionSync.syncFromEvent).not.toHaveBeenCalled()
+    })
+  })
+
   it('a paid checkout.session.completed grants the pack once', async function testPaidCompleted() {
     const { service, creditService } = setupDispatch('checkout.session.completed', checkoutSession())
 
