@@ -209,6 +209,45 @@ Embedded Checkout purchases are fulfilled from `checkout.session.completed` (pai
 
 **Note**: `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` must both be present in `.dev.vars` for local payment flows. The Stripe SDK client is initialized from `STRIPE_SECRET_KEY`; webhook signature verification uses `STRIPE_WEBHOOK_SECRET`.
 
+#### Subscription renewal with a Stripe test clock
+
+A test clock moves a test-mode subscription forward in time, so you can watch a real renewal without waiting a month. Use a test-mode Stripe account, `stripe listen` running as above, and the catalog sync run for that account (so the plan prices exist).
+
+1. Create a test clock. Use the current time as `frozen_time` (unix seconds):
+   ```bash
+   stripe test_helpers test_clocks create --frozen-time=$(date +%s) --name="mako renewal"
+   ```
+   Copy the `id` (`clock_...`).
+2. Create a customer on the clock, then store it on the learner. Mako finds the user through the customer, so the id stored on the learner must match:
+   ```bash
+   stripe customers create --test-clock=clock_... --email=learner@mako.test
+   ```
+   ```sql
+   UPDATE "user" SET stripe_customer_id = 'cus_...' WHERE id = '<learner id>';
+   ```
+3. Attach a test card and make it the default:
+   ```bash
+   stripe payment_methods attach pm_card_visa --customer=cus_...
+   stripe customers update cus_... -d "invoice_settings[default_payment_method]=pm_card_visa"
+   ```
+4. Create the subscription with the plan price and the user metadata the backend expects:
+   ```bash
+   stripe subscriptions create --customer=cus_... \
+     -d "items[0][price]=$(stripe prices list --lookup-keys=mako_plan_practice_monthly --limit=1 | jq -r '.data[0].id')" \
+     -d "metadata[user_id]=<learner id>" \
+     -d "metadata[lookup_key]=mako_plan_practice_monthly" \
+     -d "metadata[kind]=subscription_plan"
+   ```
+   The first invoice is `subscription_create`. The worker logs `invoice.credits_granted` and the learner gets 4 credits.
+5. Advance the clock past the period end (about 32 days):
+   ```bash
+   stripe test_helpers test_clocks advance clock_... --frozen-time=$(( $(date +%s) + 32*24*3600 ))
+   ```
+   Wait until the clock status is `ready`.
+6. Watch `stripe listen`. You see `invoice.paid` with `billing_reason` `subscription_cycle`, plus `customer.subscription.updated` for the new period. The worker logs `invoice.credits_granted` for the new invoice and the learner gets another 4 credits. Run `stripe events resend <evt_id>` for the `invoice.paid` event and the balance stays the same.
+
+To test a failed renewal, attach the card `4000000000000341` instead of `pm_card_visa` in step 3. It attaches, then declines the charge. Advance the clock as in step 5. The renewal invoice fails: the worker logs `invoice.payment_failed` at warn level, no credits are granted, and the subscription moves to `past_due` through `customer.subscription.updated`, which `/billing` shows as the past-due warning. Delete the test clock when you finish: `stripe test_helpers test_clocks delete clock_...`.
+
 ## RealtimeKit Recording Finalization Local Testing
 
 Set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_REALTIMEKIT_APP_ID`, in `apps/backend-rest/.dev.vars`. `REALTIMEKIT_WEBHOOK_PUBLIC_KEY_URL` is a plain `vars` binding already set in `apps/backend-rest/wrangler.jsonc` (`https://api.realtime.cloudflare.com/.well-known/webhooks.json`); override it in `.dev.vars` only to point at a test key endpoint. `CLOUDFLARE_API_TOKEN` needs the account `Realtime` or `Realtime Admin` permission so the backend can start and stop recordings, and notification-orchestrator needs the same three Cloudflare values to stop recordings after an interview completes. Run notification-orchestrator with matching `HYPERDRIVE`, private R2, and RealtimeKit bindings from its `wrangler.jsonc`.
@@ -222,6 +261,8 @@ Set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_REALTIMEKIT_APP
 Recording status reads return `UPLOADED` with an `https://fakes.invalid/...` download URL, which passes the finalization workflow's https check. The generated orchestrator config runs through `docker/local/orchestrator-fakes-entry.mjs`, which rewrites that host to the fakes service; the fakes serve the file at `GET /recordings/:file` as `video/webm`. With fakes on, AI chat and feedback analysis also run locally. The workers get an `AI_GATEWAY_BASE_URL` var, so AI chat and feedback analysis call the fakes `ai/v1/chat/completions` route (the `ai/run/...` route is also served). Chat requests get a canned reply; requests that ask for a JSON object get a canned feedback report that passes the v1 feedback schema. The generated orchestrator config binds a small fake worker (`apps/fakes/src/ai-binding-worker.ts`) as `AI`, so the transcription step has a model to call; it returns canned transcript text. With fakes off, the orchestrator config has no `ai` binding, as before. The fake recording bytes are not real audio, so the transcription step reads canned text and not the recording.
 
 With fakes on, Stripe runs against a `stripe/stripe-mock` container (pinned tag in `docker-compose.local.yml`, port 12111 inside the Compose network): the workers get a `STRIPE_API_BASE_URL` var, so `POST /api/payments/checkout-session` creates a Checkout Session on stripe-mock with no external network. stripe-mock does not send webhooks, so complete the purchase by calling the fakes service: `curl -X POST http://localhost:8790/stripe/payment-succeeded -d '{"payment_intent_id":"pi_local_1","user_id":"<learner id>","package_id":"mako_credits_5","amount_cents":2500}'`. The fakes service builds a `payment_intent.succeeded` event, signs it with the local webhook secret (`whsec_placeholder`, a dev value) and posts it to `/api/payments/webhook`; the backend still verifies the signature, then grants the credits. Repeating the same `payment_intent_id` does not grant twice. To simulate a paid Checkout purchase, call `curl -X POST http://localhost:8790/stripe/checkout-completed -d '{"session_id":"cs_local_1","user_id":"<learner id>","lookup_key":"mako_credits_5","amount_cents":2500}'`. The fakes service signs a `checkout.session.completed` event with embedded line items and posts it to the webhook; because `STRIPE_API_BASE_URL` is set locally, the backend uses those line items instead of retrieving the session. Repeating the same `session_id` does not grant twice. With fakes off, `STRIPE_API_BASE_URL` is unset and the SDK uses `api.stripe.com`.
+
+The same trust seam covers subscriptions: with `STRIPE_API_BASE_URL` set, the backend reads the embedded price and subscription in the fakes events and does not call Stripe. The fakes events need the learner's Stripe customer id, which must be the id stored on the user, because the backend checks that the customer owns the subscription. Read it from the database: `SELECT stripe_customer_id FROM "user" WHERE id = '<learner id>';` (start a plan checkout once so the customer exists). To simulate a paid subscription invoice, call `curl -X POST http://localhost:8790/stripe/invoice-paid -d '{"invoice_id":"in_local_1","subscription_id":"sub_local_1","user_id":"<learner id>","customer_id":"<stripe customer id>","lookup_key":"mako_plan_practice_monthly","amount_paid":1500,"billing_reason":"subscription_create"}'`. The fakes service signs an `invoice.paid` event with a dahlia-shaped line (`pricing.price_details.price`, `parent.type` `subscription_item_details`) and posts it to the webhook. The backend grants the plan's 4 credits once. Repeating the same `invoice_id` does not grant twice. Use `"billing_reason":"subscription_cycle"` and a new `invoice_id` to simulate a renewal. Any other billing reason grants nothing and logs `invoice.ignored_billing_reason`. To change the stored subscription, call `curl -X POST http://localhost:8790/stripe/subscription-updated -d '{"subscription_id":"sub_local_1","user_id":"<learner id>","customer_id":"<stripe customer id>","lookup_key":"mako_plan_practice_monthly","status":"active","current_period_end":1798416000,"cancel_at_period_end":false}'`. This upserts the `stripe_subscriptions` row. Use `"status":"past_due"` to see the past-due warning on `/billing`, or `"cancel_at_period_end":true` to see "Cancels on <date>". `current_period_end` is in unix seconds. A scheduled plan change (`scheduled_lookup_key`) cannot be simulated with these routes; the event's subscription has no schedule.
 
 ### Simulated recording upload
 

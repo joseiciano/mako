@@ -22,5 +22,9 @@
   after confirmation. Stripe setup stays in the focused `src/lib/stripe.ts` helper and the
   billing checkout boundary (`src/routes/billing/billing-checkout-smart.tsx`) — it is never
   placed inside package-selection or balance-display components.
-    - **Constraints**: Do not use subscriptions, saved payment
-      methods, invoices, refunds, or admin billing controls.
+    - **Constraints**: Subscriptions are supported through Checkout
+      (`mode: 'subscription'`) and the Stripe Customer Portal, opened from
+      `POST /api/payments/portal-session`. Do not build saved payment
+      method management, invoice views, refunds, or admin billing controls
+      in the app; the portal owns card updates, plan changes, cancellation,
+      and invoice history.

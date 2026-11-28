@@ -66,9 +66,10 @@
   - **Query Params**: None
 
 - **`DELETE /api/account`**
-  - **Description**: Soft-deletes the user's account and cancels all active sessions.
+  - **Description**: Soft-deletes the user's account and cancels all active sessions. Before the soft delete it cancels every live Stripe subscription for the user immediately, with no proration and no refund.
   - **Request Body**: None
   - **Response Body**: `{ success: boolean }`
+  - **Status Codes**: `502` when a Stripe cancellation fails. The account is then not deleted, so the user is never left with a charging subscription.
   - **Query Params**: None
 
 ### Interviewer Onboarding
@@ -161,10 +162,34 @@ Shapes:
   - **Field Mapping**: `amount_cents` is the pack price in USD cents. `credits_granted` is the number of interview credits granted on successful payment. The frontend must not derive credit amounts independently.
   - **Query Params**: None
 
+- **`GET /api/payments/plans`**
+  - **Description**: Returns the subscription plans from the server-side catalog. Authenticated route; no call to Stripe.
+  - **Request Body**: None
+  - **Response Body**: `{ plans: { lookup_key: string, display_name: string, amount_cents: number, credits_per_period: number, interval: "month" }[] }`. The catalog has `mako_plan_practice_monthly` (Practice, 1500 cents, 4 credits) and `mako_plan_intensive_monthly` (Intensive, 3600 cents, 12 credits).
+  - **Query Params**: None
+
+- **`GET /api/payments/subscription`**
+  - **Description**: Returns the authenticated user's live subscription, read from `stripe_subscriptions` only. It never calls Stripe. Authenticated route.
+  - **Request Body**: None
+  - **Response Body**: `{ subscription: null | { lookup_key, display_name, status, current_period_end: ISO-8601, cancel_at_period_end: boolean, scheduled_lookup_key: string | null, credits_per_period: number } }`. `subscription` is `null` when the user has no live row.
+  - **Query Params**: None
+
 - **`POST /api/payments/checkout-session`**
-  - **Description**: Creates an embedded Stripe Checkout Session for a credit pack. Authenticated route.
-  - **Request Body**: `{ lookup_key: string }` (a catalog lookup key such as `mako_credits_10`; unknown keys are rejected with 400)
+  - **Description**: Creates an embedded Stripe Checkout Session for a credit pack or a subscription plan. Authenticated route.
+  - **Request Body**: `{ lookup_key: string }` (a catalog lookup key such as `mako_credits_10` or `mako_plan_practice_monthly`; unknown keys are rejected with 400)
   - **Response Body**: `{ client_secret: string }`
+  - **Status Codes**: `200` success; `400` invalid body or unknown lookup key; `401` unauthenticated; `409 { error: "subscription_exists" }` when a plan key is sent and the user already has a live subscription; `500` the catalog price or `FRONTEND_ORIGIN` is not configured.
+  - **Behavior Rules**:
+    - A pack key creates a `payment` mode session. A plan key creates a `subscription` mode session with `subscription_data.billing_mode = { type: "flexible" }` and `subscription_data.metadata = { user_id, lookup_key, kind }`.
+    - The 409 check runs before the session exists. Two open sessions can still both complete; the second one is logged as `subscription.duplicate_live`.
+  - **Query Params**: None
+
+- **`POST /api/payments/portal-session`**
+  - **Description**: Creates a Stripe Customer Portal session so the user can change plan, cancel, update the card, and see invoices. Authenticated route.
+  - **Request Body**: None
+  - **Response Body**: `{ url: string }`. The frontend redirects with `window.location.assign`. The portal return URL is `<FRONTEND_ORIGIN>/billing`.
+  - **Status Codes**: `200` success; `401` unauthenticated; `409 { error: "no_customer" }` when the user has no stored Stripe customer; `500` the Mako-managed portal configuration is missing (logged as `portal.configuration_missing`) or `FRONTEND_ORIGIN` is not set.
+  - **Behavior Rules**: The service finds the configuration whose metadata has `mako_managed = "true"` and passes its id on every session, because `is_default` is read-only. The sync script creates that configuration (see `docs/infrastructure/backend.md`).
   - **Query Params**: None
 
 - **`GET /api/payments/checkout-session/:id`**
@@ -178,7 +203,7 @@ Shapes:
   - **Query Params**: None
 
 - **`POST /api/payments/webhook`**
-  - **Description**: Stripe webhook handler for fulfilling credit purchases. (Internal only)
+  - **Description**: Stripe webhook handler for credit purchases, subscription state, and subscription invoices. (Internal only)
   - **Request Body**: `Stripe.Event`
   - **Response Body**: `200 OK`
   - **Behavior Rules**:
@@ -187,6 +212,12 @@ Shapes:
     - Handles `checkout.session.async_payment_succeeded`: grants the pack the same way once a delayed payment settles.
     - Handles `checkout.session.async_payment_failed`: logs the failure and grants nothing.
     - A session that cannot be fulfilled (amount or currency mismatch, unknown price, missing or mismatched user) grants nothing, returns 200, and is logged as `checkout.session.unfulfillable`. Transient Stripe or database errors return 5xx so Stripe retries.
+    - Handles `checkout.session.completed` in `subscription` mode: grants nothing. It retrieves the subscription and upserts `stripe_subscriptions`, so `/billing` updates before the subscription events arrive. The first paid invoice grants the credits.
+    - Handles `invoice.paid`: retrieves the invoice with its lines. The price id is at `lines.data[].pricing.price_details.price` and a subscription line has `parent.type = "subscription_item_details"`; the price `lookup_key` comes from `prices.retrieve`. Grants the plan's credits only when `billing_reason` is `subscription_create` or `subscription_cycle`, the invoice has exactly one subscription line for a catalog plan, `amount_paid` equals the plan price, and the currency is `usd`. The user comes from the subscription `metadata.user_id`, cross-checked against the customer owner. Credits are keyed by the invoice id (`credit_transactions.stripe_source_id`, `source_type = "invoice"`), so a replay never grants twice.
+    - Any other `billing_reason` (for example `subscription_update`) grants nothing. A paid invoice of that kind logs `invoice.ignored_billing_reason` at warn level. An invoice that cannot be fulfilled logs `invoice.unfulfillable` at error level and returns 200.
+    - Handles `invoice.payment_failed`: logs `invoice.payment_failed` at warn level with the invoice, subscription, user and attempt count. Grants nothing. The status change reaches the stored row through `customer.subscription.updated`.
+    - Handles `customer.subscription.created`, `customer.subscription.updated` and `customer.subscription.deleted`: retrieves the subscription (with its schedule expanded) and upserts `stripe_subscriptions`, so out-of-order events are harmless. An unmapped user logs `subscription.unmapped`; a second live subscription for one user logs `subscription.duplicate_live`. Both return 200.
+    - Handles `subscription_schedule.created`, `subscription_schedule.updated`, `subscription_schedule.released` and `subscription_schedule.canceled`: re-syncs the linked subscription so `scheduled_lookup_key` stays correct.
     - Handles legacy `payment_intent.succeeded` (kept for one release so in-flight PaymentIntents still settle): resolves `credits_granted` from package config via `metadata.package_id` (legacy `credits_N` ids resolve through an alias map) and grants credits via the credit service. Idempotent via the unique constraint on `Credit_Transactions.stripe_payment_intent_id`.
     - Handles `payment_intent.payment_failed`: logs the failure with payment intent id and user context; does not affect balances.
     - Returns `200 OK` for all recognized event types to acknowledge receipt.
