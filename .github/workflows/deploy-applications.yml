@@ -178,6 +178,7 @@ jobs:
           STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
           STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
           BACKEND_CUSTOM_DOMAIN: ${{ vars.BACKEND_CUSTOM_DOMAIN }}
+          FRONTEND_ORIGIN: ${{ vars.FRONTEND_ORIGIN }}
         run: |
           test -n "$CLOUDFLARE_API_TOKEN" || (echo "Missing CLOUDFLARE_API_TOKEN" && exit 1)
           test -n "$CLOUDFLARE_RUNTIME_API_TOKEN" || (echo "Missing CLOUDFLARE_RUNTIME_API_TOKEN" && exit 1)
@@ -193,6 +194,7 @@ jobs:
           else
             echo "Stripe secrets are optional in staging; payment routes remain disabled when absent."
           fi
+          test -n "$FRONTEND_ORIGIN" || (echo "Missing FRONTEND_ORIGIN" && exit 1)
 
       - name: Run backend cf-typegen and typecheck against committed Wrangler config
         working-directory: apps/backend-rest
@@ -205,6 +207,7 @@ jobs:
         env:
           HYPERDRIVE_ID: ${{ secrets.HYPERDRIVE_ID }}
           EMAIL_SENDING_DOMAIN: ${{ vars.EMAIL_SENDING_DOMAIN }}
+          FRONTEND_ORIGIN: ${{ vars.FRONTEND_ORIGIN }}
         run: |
           node -e "
             const fs = require('node:fs');
@@ -217,6 +220,7 @@ jobs:
             if (!domain) {
               throw new Error('Missing EMAIL_SENDING_DOMAIN environment variable');
             }
+            const frontendOrigin = new URL(process.env.FRONTEND_ORIGIN || '').origin;
             const sender = 'noreply@' + domain;
             const senderPlaceholder = 'noreply@example.invalid';
             const hyperdrivePlaceholder = '__HYPERDRIVE_ID__';
@@ -228,7 +232,12 @@ jobs:
             if (senderPlaceholderCount !== 2) {
               throw new Error('Expected exactly 2 ' + senderPlaceholder + ' occurrences in wrangler.jsonc, found ' + senderPlaceholderCount);
             }
+            const originPattern = /(\"FRONTEND_ORIGIN\"\\s*:\\s*)\"[^\"]*\"/g;
+            if ([...current.matchAll(originPattern)].length !== 1) {
+              throw new Error('Expected exactly one committed FRONTEND_ORIGIN value in wrangler.jsonc');
+            }
             const rendered = current
+              .replace(originPattern, (_, prefix) => prefix + JSON.stringify(frontendOrigin))
               .replaceAll(hyperdrivePlaceholder, hyperdriveId)
               .replaceAll(senderPlaceholder, sender);
             const renderedSenderCount = rendered.split(sender).length - 1;
