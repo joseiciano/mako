@@ -8,6 +8,7 @@ import {
   CheckoutConfigurationError,
   CheckoutSessionNotFoundError,
   PaymentPackageNotFoundError,
+  PaymentWebhookSignatureError,
   type AccountSession,
 } from './types'
 
@@ -120,5 +121,42 @@ describe('GET /api/payments/checkout-session/:id', function statusRouteSuite() {
     const res = await app.request('/api/payments/checkout-session/cs_test_other')
 
     expect(res.status).toBe(404)
+  })
+})
+
+describe('POST /api/payments/webhook', function webhookRouteSuite() {
+  function setupWebhook(handleWebhook: ReturnType<typeof vi.fn>) {
+    const app = new Hono<{ Bindings: Record<string, unknown> }>()
+    registerPaymentController(app, {
+      createService: () => ({ handleWebhook }) as unknown as PaymentService,
+      createCheckoutService: () => ({}) as CheckoutService,
+      resolveSession: () => null,
+      getWebhookSecret: () => 'whsec_test',
+    })
+    return app
+  }
+
+  const send = (app: Hono<{ Bindings: Record<string, unknown> }>) =>
+    app.request('/api/payments/webhook', { method: 'POST', headers: { 'stripe-signature': 'sig' }, body: '{}' })
+
+  it('returns 200 when the event is handled, including unfulfillable sessions that resolve', async function testAck() {
+    const handleWebhook = vi.fn().mockResolvedValue(undefined)
+
+    const res = await send(setupWebhook(handleWebhook))
+
+    expect(res.status).toBe(200)
+    expect(handleWebhook).toHaveBeenCalledWith('{}', 'sig', 'whsec_test')
+  })
+
+  it('returns 500 on a transient Stripe or database error so Stripe retries', async function testTransient() {
+    const res = await send(setupWebhook(vi.fn().mockRejectedValue(new Error('db down'))))
+
+    expect(res.status).toBe(500)
+  })
+
+  it('returns 400 for a failed signature', async function testSignature() {
+    const res = await send(setupWebhook(vi.fn().mockRejectedValue(new PaymentWebhookSignatureError())))
+
+    expect(res.status).toBe(400)
   })
 })
