@@ -64,6 +64,7 @@
   "vars": {
     "AUTH_EMAIL_FROM": "noreply@example.invalid",
     "REALTIMEKIT_WEBHOOK_PUBLIC_KEY_URL": "https://api.realtime.cloudflare.com/.well-known/webhooks.json",
+    "FRONTEND_ORIGIN": "http://localhost:3000",
     "ARTIFACT_RETENTION_DAYS": "30"
   },
   "secrets": {
