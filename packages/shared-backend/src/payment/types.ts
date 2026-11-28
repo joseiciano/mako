@@ -16,6 +16,13 @@ export class PaymentPackageNotFoundError extends Error {
   }
 }
 
+export class CatalogPriceMissingError extends Error {
+  constructor(readonly lookupKey: string) {
+    super(`No active Stripe price exists for catalog lookup key "${lookupKey}". Run the catalog sync script.`)
+    this.name = 'CatalogPriceMissingError'
+  }
+}
+
 export class PaymentValidationError extends Error {
   constructor(message: string) {
     super(message)

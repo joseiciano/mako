@@ -7,6 +7,7 @@ import type { Context, Hono } from 'hono'
 import { ZodError } from 'zod'
 import type { PaymentService } from './payment-service'
 import {
+  CatalogPriceMissingError,
   PaymentPackageNotFoundError,
   PaymentUnauthorizedError,
   PaymentValidationError,
@@ -104,6 +105,9 @@ function toPaymentErrorResponse(context: Context, error: unknown) {
   }
   if (error instanceof PaymentWebhookSignatureError) {
     return context.json({ error: error.message }, 400)
+  }
+  if (error instanceof CatalogPriceMissingError) {
+    return context.json({ error: error.message }, 500)
   }
   return context.json({ error: 'Unexpected payment error.' }, 500)
 }
