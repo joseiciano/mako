@@ -4,7 +4,6 @@ import { CreditIdempotencyConflictError } from '../credit/types'
 import type { CreditService } from '../credit/credit-service'
 import {
   PaymentWebhookSignatureError,
-  type AccountSession,
   type PaymentServiceLogger,
 } from './types'
 import { resolveLegacyPackageId } from './catalog'
