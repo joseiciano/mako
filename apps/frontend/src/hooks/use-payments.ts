@@ -2,13 +2,17 @@ import type {
   CheckoutSessionStatusResponse,
   CreateCheckoutSessionRequest,
   CreateCheckoutSessionResponse,
+  CreatePortalSessionResponse,
   CreditPackageListResponse,
+  SubscriptionStateResponse,
 } from '@mako/shared'
 import {
   checkoutSessionStatusResponseSchema,
   createCheckoutSessionRequestSchema,
   createCheckoutSessionResponseSchema,
+  createPortalSessionResponseSchema,
   creditPackageListResponseSchema,
+  subscriptionStateResponseSchema,
 } from '@mako/shared'
 import {
   useMutation,
@@ -17,6 +21,7 @@ import {
   type UseQueryResult,
 } from '@tanstack/react-query'
 import {
+  ApiError,
   createApiRequestInit,
   createApiUrl,
   demoSessionHeaders,
@@ -34,6 +39,35 @@ export function useCreditPackages(): UseQueryResult<
     queryKey: creditPackagesQueryKey,
     queryFn: function getCreditPackagesQuery({ signal }) {
       return fetchCreditPackages(fetch, signal)
+    },
+  })
+}
+
+export const subscriptionQueryKey = ['payments', 'subscription'] as const
+
+export function useSubscription(): UseQueryResult<
+  SubscriptionStateResponse,
+  Error
+> {
+  return useQuery({
+    queryKey: subscriptionQueryKey,
+    queryFn: function getSubscriptionQuery({ signal }) {
+      return fetchSubscription(fetch, signal)
+    },
+    // The webhook may update the row right after a portal action, so a
+    // returning visit must not serve a cached copy.
+    staleTime: 0,
+  })
+}
+
+export function useCreatePortalSession(): UseMutationResult<
+  CreatePortalSessionResponse,
+  Error,
+  void
+> {
+  return useMutation({
+    mutationFn: function createPortalSessionMutation() {
+      return createPortalSession()
     },
   })
 }
@@ -140,4 +174,47 @@ export async function fetchCheckoutSessionStatus(
   }
 
   return checkoutSessionStatusResponseSchema.parse(payload)
+}
+
+export async function fetchSubscription(
+  fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
+): Promise<SubscriptionStateResponse> {
+  const response = await fetchImpl(
+    createApiUrl('/api/payments/subscription'),
+    createApiRequestInit({ headers: demoSessionHeaders, signal }),
+  )
+
+  const payload = await parseResponse(response)
+
+  if (!response.ok) {
+    throw new Error(readErrorMessage(payload, 'Unable to load your subscription.'))
+  }
+
+  return subscriptionStateResponseSchema.parse(payload)
+}
+
+// The status rides on the error so the caller can tell a missing billing
+// account (409) from a server failure.
+export async function createPortalSession(
+  fetchImpl: typeof fetch = fetch,
+): Promise<CreatePortalSessionResponse> {
+  const response = await fetchImpl(
+    createApiUrl('/api/payments/portal-session'),
+    createApiRequestInit({
+      method: 'POST',
+      headers: demoSessionHeaders,
+    }),
+  )
+
+  const payload = await parseResponse(response)
+
+  if (!response.ok) {
+    throw new ApiError(
+      readErrorMessage(payload, 'Unable to open subscription management.'),
+      response.status,
+    )
+  }
+
+  return createPortalSessionResponseSchema.parse(payload)
 }
