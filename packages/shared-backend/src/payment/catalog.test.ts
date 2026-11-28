@@ -24,7 +24,7 @@ describe('catalog', function catalogSuite() {
     ])
     expect(plans.map(function cents(item) { return item.amount_cents })).toEqual([1500, 3600])
     expect(plans.every(function tax(item) { return item.tax_code === 'txcd_10000000' && item.currency === 'usd' })).toBe(true)
-    expect(listCatalogItems('credit_pack').some(function plan(item) { return item.kind === 'subscription_plan' })).toBe(false)
+    expect(listCatalogItems('credit_pack').map(function key(item) { return item.lookup_key })).not.toContain('mako_plan_practice_monthly')
   })
 
   it('maps plans to the public plan shape', function testPlanShape() {
@@ -35,7 +35,7 @@ describe('catalog', function catalogSuite() {
   })
 
   it('finds items by lookup key and returns undefined for unknown keys', function testFind() {
-    expect(findCatalogItem('mako_credits_10')?.credits_granted).toBe(10)
+    expect(findCatalogItem('mako_credits_10')).toMatchObject({ kind: 'credit_pack', credits_granted: 10 })
     expect(findCatalogItem('credits_10')).toBeUndefined()
   })
 

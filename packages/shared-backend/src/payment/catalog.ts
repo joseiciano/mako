@@ -39,6 +39,8 @@ const LEGACY_PACKAGE_ID_ALIASES: Readonly<Record<string, string>> = {
   credits_20: 'mako_credits_20',
 }
 
+export function listCatalogItems(): CatalogItem[]
+export function listCatalogItems<Kind extends CatalogItemKind>(kind: Kind): Extract<CatalogItem, { kind: Kind }>[]
 export function listCatalogItems(kind?: CatalogItemKind): CatalogItem[] {
   return CATALOG.filter(function matchKind(item) { return kind === undefined || item.kind === kind })
     .map(function clone(item) { return { ...item } })
