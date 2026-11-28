@@ -16,6 +16,13 @@ export class PaymentPackageNotFoundError extends Error {
   }
 }
 
+export class SubscriptionExistsError extends Error {
+  constructor(message = 'The user already has a live subscription.') {
+    super(message)
+    this.name = 'SubscriptionExistsError'
+  }
+}
+
 export class CatalogPriceMissingError extends Error {
   constructor(readonly lookupKey: string) {
     super(`No active Stripe price exists for catalog lookup key "${lookupKey}". Run the catalog sync script.`)

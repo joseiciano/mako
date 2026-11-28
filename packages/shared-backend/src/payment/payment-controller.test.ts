@@ -11,6 +11,7 @@ import {
   CheckoutSessionNotFoundError,
   PaymentPackageNotFoundError,
   PaymentWebhookSignatureError,
+  SubscriptionExistsError,
   type AccountSession,
 } from './types'
 
@@ -85,6 +86,25 @@ describe('POST /api/payments/checkout-session', function createRouteSuite() {
     createCheckoutSession.mockRejectedValue(new PaymentPackageNotFoundError())
 
     expect((await post(app, { lookup_key: 'nope' })).status).toBe(400)
+  })
+
+  it('returns 409 subscription_exists when the user already has a live subscription', async function testConflict() {
+    const { app, createCheckoutSession } = setup()
+    createCheckoutSession.mockRejectedValue(new SubscriptionExistsError())
+
+    const res = await post(app, { lookup_key: 'mako_plan_practice_monthly' })
+
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({ error: 'subscription_exists' })
+  })
+
+  it('returns the client secret for a plan key', async function testPlanKey() {
+    const { app, createCheckoutSession } = setup()
+
+    const res = await post(app, { lookup_key: 'mako_plan_practice_monthly' })
+
+    expect(res.status).toBe(200)
+    expect(createCheckoutSession).toHaveBeenCalledWith('user-1', 'mako_plan_practice_monthly')
   })
 
   it('returns 500 when the Stripe price is missing', async function testMissingPrice() {

@@ -562,6 +562,7 @@ export function createApp(): Hono<{ Bindings: WorkerBindings }> {
         consolePaymentLogger,
         context.bindings.FRONTEND_ORIGIN,
         new CreditRepository(queryExecutor),
+        new SubscriptionRepository(queryExecutor),
       )
     },
     resolveSession: function resolveSession(context) {

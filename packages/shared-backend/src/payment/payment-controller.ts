@@ -20,6 +20,7 @@ import {
   PaymentUnauthorizedError,
   PaymentValidationError,
   PaymentWebhookSignatureError,
+  SubscriptionExistsError,
   type AccountSession,
 } from './types'
 
@@ -151,6 +152,9 @@ function toPaymentErrorResponse(context: Context, error: unknown) {
   }
   if (error instanceof PaymentWebhookSignatureError) {
     return context.json({ error: error.message }, 400)
+  }
+  if (error instanceof SubscriptionExistsError) {
+    return context.json({ error: 'subscription_exists' }, 409)
   }
   if (error instanceof CheckoutSessionNotFoundError) {
     return context.json({ error: error.message }, 404)

@@ -7,8 +7,10 @@ import {
   CheckoutConfigurationError,
   CheckoutSessionNotFoundError,
   PaymentPackageNotFoundError,
+  SubscriptionExistsError,
   type PaymentServiceLogger,
 } from './types'
+import type { SubscriptionRepository } from './subscription-repository'
 
 const INTEGRATION_IDENTIFIER = 'mako_billing_form'
 const CHECKOUT_SESSION_ID_PATTERN = /^cs_[A-Za-z0-9_]+$/
@@ -30,6 +32,9 @@ export type CheckoutSessionParamsInput = {
   returnUrl: string
 }
 
+/** Read-only lookup of the user's live subscription, used to block a second one. */
+export type LiveSubscriptionLookup = Pick<SubscriptionRepository, 'findLiveByUser'>
+
 /**
  * Builds the embedded Checkout Session parameters shared by one-time packs and
  * subscriptions. Metadata is mirrored onto the PaymentIntent (payment mode) or
@@ -45,12 +50,15 @@ export function buildCheckoutSessionParams(input: CheckoutSessionParamsInput): S
     line_items: input.lineItems,
     client_reference_id: input.userId,
     metadata,
+    // Subscription mode always saves the card for renewals, so the save opt-in is only for packs.
     ...(input.mode === 'payment'
-      ? { payment_intent_data: { metadata } }
-      : { subscription_data: { metadata } }),
+      ? {
+          payment_intent_data: { metadata },
+          saved_payment_method_options: { payment_method_save: 'enabled' as const },
+        }
+      : { subscription_data: { billing_mode: { type: 'flexible' as const }, metadata } }),
     return_url: input.returnUrl,
     integration_identifier: INTEGRATION_IDENTIFIER,
-    saved_payment_method_options: { payment_method_save: 'enabled' },
   }
 }
 
@@ -62,13 +70,14 @@ export class CheckoutService {
     private readonly logger: PaymentServiceLogger,
     private readonly frontendOrigin: string | undefined,
     private readonly credits: CheckoutFulfillmentLookup,
+    private readonly subscriptions: LiveSubscriptionLookup,
   ) {}
 
   async createCheckoutSession(userId: string, lookupKey: string): Promise<CreateCheckoutSessionResponse> {
     try {
-      return await this.createPackSession(userId, lookupKey)
+      return await this.createSession(userId, lookupKey)
     } catch (error) {
-      if (!(error instanceof PaymentPackageNotFoundError)) {
+      if (!(error instanceof PaymentPackageNotFoundError || error instanceof SubscriptionExistsError)) {
         this.logger.error('checkout_session.create_failed', {
           userId,
           lookupKey,
@@ -100,17 +109,21 @@ export class CheckoutService {
     const status = session.status ?? 'open'
     // The webhook records the grant under the session id, so a ledger row means
     // credits are already in the balance. Only a paid, complete session can have one.
+    // Subscription sessions never have one: credits come from the paid invoice.
     const fulfilled =
-      status === 'complete' && session.payment_status === 'paid'
+      session.mode === 'payment' && status === 'complete' && session.payment_status === 'paid'
         ? await this.credits.hasTransactionForSource(session.id)
         : false
     return { status, payment_status: session.payment_status, fulfilled }
   }
 
-  private async createPackSession(userId: string, lookupKey: string): Promise<CreateCheckoutSessionResponse> {
+  private async createSession(userId: string, lookupKey: string): Promise<CreateCheckoutSessionResponse> {
     const item = findCatalogItem(lookupKey)
-    if (!item || item.kind !== 'credit_pack') {
+    if (!item) {
       throw new PaymentPackageNotFoundError()
+    }
+    if (item.kind === 'subscription_plan' && (await this.subscriptions.findLiveByUser(userId))) {
+      throw new SubscriptionExistsError()
     }
     const returnUrl = this.buildReturnUrl()
     const customerId = await this.customers.getOrCreateStripeCustomer(userId)
@@ -118,7 +131,7 @@ export class CheckoutService {
 
     const session = await this.stripe.checkout.sessions.create(
       buildCheckoutSessionParams({
-        mode: 'payment',
+        mode: item.kind === 'subscription_plan' ? 'subscription' : 'payment',
         customerId,
         userId,
         lookupKey: item.lookup_key,
