@@ -1,0 +1,133 @@
+// Stripe and validation steps for setup-stripe-env.mjs. Nothing here prints a full secret.
+
+import { createHash } from 'node:crypto'
+import { assertFrontendOrigin } from './sync-portal-configuration.mjs'
+
+const WEBHOOK_PATH = '/api/payments/webhook'
+const SECRET_TOKEN = /\b(?:sk|rk|pk)_(?:test|live)_[A-Za-z0-9]+|\bwhsec_[A-Za-z0-9]+/g
+
+export function maskSecret(value) {
+  const prefix = /^(?:(?:sk|rk|pk)_(?:test|live)_|whsec_)/.exec(value ?? '')?.[0]
+  if (!prefix || value.length < prefix.length + 8) {
+    return '****'
+  }
+  return `${prefix}...${value.slice(-4)}`
+}
+
+export function redactSecrets(text) {
+  return String(text).replace(SECRET_TOKEN, maskSecret)
+}
+
+export function assertKeyModes({ environment, live, secretKey, publishableKey }) {
+  const mode = environment === 'production' ? 'live' : 'test'
+  const secretOk = secretKey.startsWith(`sk_${mode}_`) || secretKey.startsWith(`rk_${mode}_`)
+  if (!secretOk) {
+    throw new Error(`${environment} needs a ${mode} secret key (sk_${mode}_ or rk_${mode}_).`)
+  }
+  if (!publishableKey.startsWith(`pk_${mode}_`)) {
+    throw new Error(`${environment} needs a ${mode} publishable key (pk_${mode}_).`)
+  }
+  if (mode === 'live' && !live) {
+    throw new Error('Refusing to use live Stripe keys. Pass --live to run against live mode.')
+  }
+}
+
+export function resolveOrigins({ environment, backendUrl, frontendOrigin }) {
+  if (!backendUrl?.trim()) {
+    throw new Error('BETTER_AUTH_URL is not set in the env file. Set it to the backend origin, e.g. https://api.example.com.')
+  }
+  let backend
+  try {
+    backend = new URL(backendUrl.trim())
+  } catch {
+    throw new Error('BETTER_AUTH_URL must be an http(s) URL.')
+  }
+  if (backend.protocol !== 'http:' && backend.protocol !== 'https:') {
+    throw new Error('BETTER_AUTH_URL must be an http(s) URL.')
+  }
+  const frontend = assertFrontendOrigin(frontendOrigin)
+  if (environment === 'production' && (!backend.origin.startsWith('https://') || !frontend.startsWith('https://'))) {
+    throw new Error('Production needs https for both BETTER_AUTH_URL and FRONTEND_ORIGIN.')
+  }
+  return { backendOrigin: backend.origin, frontendOrigin: frontend }
+}
+
+export function webhookUrl(backendOrigin) {
+  return `${backendOrigin}${WEBHOOK_PATH}`
+}
+
+export async function verifyAccount(stripe) {
+  let account
+  try {
+    account = await stripe.accounts.retrieveCurrent()
+  } catch (error) {
+    throw new Error(`Stripe rejected the secret key: ${redactSecrets(error instanceof Error ? error.message : error)}`)
+  }
+  const name = account.settings?.dashboard?.display_name ?? account.business_profile?.name ?? '(no display name)'
+  return { id: account.id, name }
+}
+
+async function listAllEndpoints(stripe) {
+  const endpoints = []
+  let startingAfter
+  for (;;) {
+    const page = await stripe.webhookEndpoints.list({ limit: 100, ...(startingAfter ? { starting_after: startingAfter } : {}) })
+    endpoints.push(...page.data)
+    if (!page.has_more || page.data.length === 0) {
+      return endpoints
+    }
+    startingAfter = page.data[page.data.length - 1].id
+  }
+}
+
+function sameEvents(left, right) {
+  return JSON.stringify([...left].sort()) === JSON.stringify([...right].sort())
+}
+
+function digest(...parts) {
+  return createHash('sha256').update(parts.join('|')).digest('hex').slice(0, 16)
+}
+
+async function createEndpoint({ stripe, url, environment, events, replaces }) {
+  const created = await stripe.webhookEndpoints.create(
+    {
+      url,
+      enabled_events: [...events],
+      description: `Mako ${environment} payments webhook`,
+      metadata: { managed_by: 'mako', environment },
+    },
+    { idempotencyKey: `setup-webhook-${environment}-${digest(url, ...[...events].sort())}${replaces ? `-after-${replaces}` : ''}` },
+  )
+  return created
+}
+
+export async function ensureWebhookEndpoint({ stripe, url, environment, events, storedSecret, confirm, log }) {
+  const existing = (await listAllEndpoints(stripe)).find(function sameUrl(endpoint) { return endpoint.url === url })
+
+  if (!existing) {
+    const created = await createEndpoint({ stripe, url, environment, events })
+    return { endpoint: created, secret: created.secret, action: 'created' }
+  }
+
+  const hasSecret = storedSecret?.startsWith('whsec_') && storedSecret.length > 'whsec_'.length
+  if (hasSecret) {
+    if (sameEvents(existing.enabled_events, events)) {
+      return { endpoint: existing, secret: storedSecret, action: 'unchanged' }
+    }
+    await stripe.webhookEndpoints.update(existing.id, { enabled_events: [...events] })
+    return { endpoint: { ...existing, enabled_events: [...events] }, secret: storedSecret, action: 'updated' }
+  }
+
+  log(`Endpoint ${existing.id} already exists for ${url}, but the env file has no STRIPE_WEBHOOK_SECRET.`)
+  log('Stripe shows a signing secret only when it creates the endpoint, so it cannot be read back.')
+  const approved = await confirm(`Delete endpoint ${existing.id} and create it again to get a new secret?`)
+  if (!approved) {
+    if (!sameEvents(existing.enabled_events, events)) {
+      await stripe.webhookEndpoints.update(existing.id, { enabled_events: [...events] })
+    }
+    return { endpoint: { ...existing, enabled_events: [...events] }, secret: null, action: 'kept-without-secret' }
+  }
+  await stripe.webhookEndpoints.del(existing.id)
+  const created = await createEndpoint({ stripe, url, environment, events, replaces: existing.id })
+  return { endpoint: created, secret: created.secret, action: 'recreated' }
+}
