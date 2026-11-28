@@ -107,16 +107,42 @@ describe('InvoiceFulfillment.fulfill', function fulfillSuite() {
   })
 
   it.each(['subscription_update', 'manual', 'subscription_threshold', 'upcoming'])(
-    'grants nothing and logs at info for billing reason %s',
+    'grants nothing and logs at info for unpaid billing reason %s',
     async function testReason(reason) {
-      const { fulfillment, grantCredits, logger, subscriptionsRetrieve } = setup({ invoice: buildInvoice({ billing_reason: reason }) })
+      const invoice = buildInvoice({ billing_reason: reason, amount_paid: 0 })
+      const { fulfillment, grantCredits, logger, subscriptionsRetrieve } = setup({ invoice })
 
-      expect(await fulfillment.fulfill(buildInvoice({ billing_reason: reason }))).toBe('ignored')
+      expect(await fulfillment.fulfill(invoice)).toBe('ignored')
       expect(grantCredits).not.toHaveBeenCalled()
       expect(subscriptionsRetrieve).not.toHaveBeenCalled()
       expect(logger.info).toHaveBeenCalledWith('invoice.ignored_billing_reason', expect.objectContaining({ invoiceId: 'in_1', billingReason: reason }))
+      expect(logger.warn).not.toHaveBeenCalled()
     },
   )
+
+  it('logs a paid subscription invoice with an ignored billing reason at warn with identifiers', async function testPaidIgnored() {
+    const invoice = buildInvoice({ billing_reason: 'subscription_update', amount_paid: 1500 })
+    const { fulfillment, grantCredits, logger } = setup({ invoice })
+
+    expect(await fulfillment.fulfill(invoice)).toBe('ignored')
+    expect(grantCredits).not.toHaveBeenCalled()
+    expect(logger.warn).toHaveBeenCalledWith('invoice.ignored_billing_reason', {
+      invoiceId: 'in_1',
+      subscriptionId: 'sub_1',
+      billingReason: 'subscription_update',
+      amountPaid: 1500,
+    })
+    expect(logger.info).not.toHaveBeenCalled()
+  })
+
+  it('keeps a paid ignored invoice without a subscription parent at info', async function testPaidNoSub() {
+    const invoice = buildInvoice({ billing_reason: 'manual', amount_paid: 1500, parent: null })
+    const { fulfillment, logger } = setup({ invoice })
+
+    expect(await fulfillment.fulfill(invoice)).toBe('ignored')
+    expect(logger.warn).not.toHaveBeenCalled()
+    expect(logger.info).toHaveBeenCalledWith('invoice.ignored_billing_reason', expect.objectContaining({ invoiceId: 'in_1' }))
+  })
 
   it('uses the event invoice without retrieving it when the trust seam is on and lines are present', async function testTrust() {
     const { fulfillment, invoicesRetrieve, grantCredits } = setup({ trust: true })
@@ -188,6 +214,11 @@ describe('InvoiceFulfillment.fulfill', function fulfillSuite() {
     it('rejects several subscription lines', async function testSeveral() {
       const lines = { object: 'list', data: [subscriptionLine(), subscriptionLine('price_intensive')], has_more: false }
       await expectUnfulfillable(buildInvoice({ lines }), 'line_count')
+    })
+
+    it('rejects an invoice whose lines have a further page', async function testPaginated() {
+      const lines = { object: 'list', data: [subscriptionLine()], has_more: true }
+      await expectUnfulfillable(buildInvoice({ lines }), 'lines_paginated')
     })
 
     it('rejects an invoice with no subscription line', async function testNone() {

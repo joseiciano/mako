@@ -8,6 +8,7 @@ import type { PaymentServiceLogger } from './types'
 export type InvoiceFulfillmentOutcome = 'granted' | 'duplicate' | 'unfulfillable' | 'ignored'
 
 type UnfulfillableReason =
+  | 'lines_paginated'
   | 'line_count'
   | 'missing_price'
   | 'unknown_lookup_key'
@@ -66,15 +67,15 @@ export class InvoiceFulfillment {
     const invoice = await retrieveInvoice(this.stripe, eventInvoice, this.trustEventInvoice)
 
     if (!invoice.billing_reason || !GRANTING_BILLING_REASONS.includes(invoice.billing_reason)) {
-      this.logger.info('invoice.ignored_billing_reason', {
-        invoiceId: invoice.id,
-        billingReason: invoice.billing_reason ?? null,
-      })
+      this.logIgnored(invoice)
       return 'ignored'
     }
 
     const subscriptionId = subscriptionIdOf(invoice)
     const customerId = idOf(invoice.customer)
+    if (invoice.lines.has_more) {
+      return this.unfulfillable(invoice, 'lines_paginated')
+    }
     const subscriptionLines = invoice.lines.data.filter(function isSubscriptionLine(line) {
       return line.parent?.type === 'subscription_item_details'
     })
@@ -141,6 +142,27 @@ export class InvoiceFulfillment {
       userId,
       attemptCount: eventInvoice.attempt_count ?? null,
       billingReason: eventInvoice.billing_reason ?? null,
+    })
+  }
+
+  /**
+   * A paid subscription invoice that grants nothing (for example one a schedule
+   * produced) is a warning so held-back credits stay visible; the rest is info.
+   */
+  private logIgnored(invoice: Stripe.Invoice): void {
+    const subscriptionId = subscriptionIdOf(invoice)
+    if (invoice.amount_paid > 0 && subscriptionId) {
+      this.logger.warn('invoice.ignored_billing_reason', {
+        invoiceId: invoice.id,
+        subscriptionId,
+        billingReason: invoice.billing_reason ?? null,
+        amountPaid: invoice.amount_paid,
+      })
+      return
+    }
+    this.logger.info('invoice.ignored_billing_reason', {
+      invoiceId: invoice.id,
+      billingReason: invoice.billing_reason ?? null,
     })
   }
 
