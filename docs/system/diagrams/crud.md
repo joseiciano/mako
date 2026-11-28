@@ -29,18 +29,19 @@ sequenceDiagram
     DB-->>BE: Ack
     BE-->>FE: Success
 
-    Note over User, Stripe: 3. Pay for Credits (Stripe Elements)
+    Note over User, Stripe: 3. Pay for Credits (Embedded Checkout)
     User->>FE: Select Credit Package
-    FE->>BE: POST /api/payments/create-intent
-    BE->>Stripe: Create Payment Intent
+    FE->>BE: POST /api/payments/checkout-session (lookup_key)
+    BE->>Stripe: Create Checkout Session (embedded)
     Stripe-->>BE: client_secret
     BE-->>FE: Return client_secret
-    FE->>User: Render Stripe Payment Element
+    FE->>User: Render embedded Checkout form
     User->>FE: Submit Payment
     FE->>Stripe: Confirm Payment (Client-side)
     Stripe-->>FE: Success/Failure
-    Stripe->>BE: Webhook (payment_intent.succeeded)
+    Stripe->>BE: Webhook (checkout.session.completed)
     BE->>DB: Increment User Credits
+    FE->>BE: GET /api/account (poll until balance changes)
     BE-->>User: (UI) Credits Updated
 
     Note over User, Admin: 4. Register as Interviewer (Verification Flow)

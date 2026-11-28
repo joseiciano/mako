@@ -93,7 +93,7 @@ Application logs must never contain recipient addresses, verification URLs, toke
 
 | Variable | Description |
 |---|---|
-| `STRIPE_SECRET_KEY` | Stripe API secret key (`sk_live_...` or `sk_test_...`). Used to initialize the Stripe SDK client for creating Payment Intents. |
+| `STRIPE_SECRET_KEY` | Stripe API secret key (`sk_live_...` or `sk_test_...`). Used to initialize the Stripe SDK client for creating Checkout Sessions and reading them back. |
 | `STRIPE_WEBHOOK_SECRET` | Stripe webhook endpoint signing secret (`whsec_...`). Used to verify the signature of incoming webhook events on `POST /api/payments/webhook`. |
 
 **Local development**: add both values to `apps/backend-rest/.dev.vars`.
@@ -104,7 +104,34 @@ Application logs must never contain recipient addresses, verification URLs, toke
 
 **Frontend origin**: `FRONTEND_ORIGIN` (non-secret GitHub variable, rendered into the backend `wrangler.jsonc` vars) sets the origin used in the Checkout `return_url`. Production CI requires it and accepts only an `https` origin; staging may omit it like the Stripe secrets (the committed value stays) and may use `http`. Checkout returns `500` when the value is unset.
 
-**Webhook endpoint**: register `https://api.mako.example.com/api/payments/webhook` in the Stripe Dashboard. For local testing, use the Stripe CLI to forward events (see `docs/system/local-testing.md`).
+**Catalog sync**: the credit packs live in Stripe as products and prices, found by lookup key (`mako_credits_5`, `mako_credits_10`, `mako_credits_20`). Run the sync once per Stripe account. It is safe to run again.
+
+```bash
+# Test mode
+STRIPE_SECRET_KEY=sk_test_... node packages/shared-backend/scripts/sync-stripe-catalog.mjs
+
+# Live mode
+STRIPE_SECRET_KEY=sk_live_... node packages/shared-backend/scripts/sync-stripe-catalog.mjs --live
+```
+
+**Webhook endpoint**: production is `https://api.makocode.app/api/payments/webhook`. For local testing, use the Stripe CLI to forward events (see `docs/system/local-testing.md`).
+
+**Webhook events**: subscribe the endpoint to these events:
+
+| Event | Use |
+|---|---|
+| `checkout.session.completed` | Grants credits for a paid session. |
+| `checkout.session.async_payment_succeeded` | Grants credits when a delayed payment method settles. |
+| `checkout.session.async_payment_failed` | Logged; grants nothing. |
+| `payment_intent.succeeded` | Legacy. Grants credits for PaymentIntents created before Checkout. Kept for one release, then removed. |
+| `payment_intent.payment_failed` | Logged; does not change balances. |
+
+**Stripe Dashboard setup**: do this once per Stripe account (test and live).
+
+- [ ] Enable Link and dynamic payment methods (Settings, Payment methods).
+- [ ] Set the head office address (Settings, Tax) and turn on Stripe Tax threshold monitoring. Mako does not collect tax.
+- [ ] Add the webhook endpoint with the URL above and subscribe it to the events in the table. Copy its signing secret into `STRIPE_WEBHOOK_SECRET`.
+- [ ] Run the catalog sync for the environment (see Catalog sync).
 
 ### Rate Limiters
 

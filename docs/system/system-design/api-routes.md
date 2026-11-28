@@ -158,19 +158,7 @@ Shapes:
       ]
     }
     ```
-  - **Field Mapping**: `amount_cents` is the Stripe Payment Intent amount in USD cents. `credits_granted` is the number of interview credits granted on successful payment. The frontend must not derive credit amounts independently.
-  - **Query Params**: None
-
-- **`POST /api/payments/create-intent`**
-  - **Description**: Generates a Stripe Payment Intent for purchasing interview credits.
-  - **Request Body**: `{ package_id: string }`
-  - **Response Body**: `{ client_secret: string }`
-  - **Behavior Rules**:
-    - Route is authenticated; unauthenticated requests receive 401.
-    - `package_id` is a Stripe price lookup key from the server catalog (`mako_credits_5`, `mako_credits_10`, `mako_credits_20`), synced to Stripe with `node packages/shared-backend/scripts/sync-stripe-catalog.mjs`. `package_id` is validated against the server-side package configuration; unknown packages are rejected with 400.
-    - Creates a Stripe Payment Intent with `amount` resolved from the package config, `currency: "usd"`, and `metadata` containing `package_id` and `user_id`.
-    - Does not store the Payment Intent at creation time; the webhook handler creates the authoritative transaction record.
-    - Credit balance does not change until the webhook processes `payment_intent.succeeded`.
+  - **Field Mapping**: `amount_cents` is the pack price in USD cents. `credits_granted` is the number of interview credits granted on successful payment. The frontend must not derive credit amounts independently.
   - **Query Params**: None
 
 - **`POST /api/payments/checkout-session`**
@@ -194,7 +182,11 @@ Shapes:
   - **Response Body**: `200 OK`
   - **Behavior Rules**:
     - Verifies the Stripe webhook signature using `STRIPE_WEBHOOK_SECRET` before processing; invalid signatures return 400.
-    - Handles `payment_intent.succeeded`: resolves `credits_granted` from package config via `metadata.package_id` (legacy `credits_N` ids resolve through an alias map) and grants credits via the credit service. Idempotent via the unique constraint on `Credit_Transactions.stripe_payment_intent_id`.
+    - Handles `checkout.session.completed`: grants the pack when `payment_status` is `paid`. An unpaid session (a delayed payment method) is logged and waits for the async event. The pack is read from the session line items (retrieved from Stripe; the price lookup key maps to a catalog pack). Credits are keyed by the Checkout Session id, so a replay never grants twice.
+    - Handles `checkout.session.async_payment_succeeded`: grants the pack the same way once a delayed payment settles.
+    - Handles `checkout.session.async_payment_failed`: logs the failure and grants nothing.
+    - A session that cannot be fulfilled (amount or currency mismatch, unknown price, missing or mismatched user) grants nothing, returns 200, and is logged as `checkout.session.unfulfillable`. Transient Stripe or database errors return 5xx so Stripe retries.
+    - Handles legacy `payment_intent.succeeded` (kept for one release so in-flight PaymentIntents still settle): resolves `credits_granted` from package config via `metadata.package_id` (legacy `credits_N` ids resolve through an alias map) and grants credits via the credit service. Idempotent via the unique constraint on `Credit_Transactions.stripe_payment_intent_id`.
     - Handles `payment_intent.payment_failed`: logs the failure with payment intent id and user context; does not affect balances.
     - Returns `200 OK` for all recognized event types to acknowledge receipt.
     - Does not send email or push notifications (notification scope belongs to the notification service).
