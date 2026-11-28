@@ -1,0 +1,15 @@
+import { describe, expect, it } from 'vitest'
+import { subscriptionPlanListResponseSchema } from './subscription'
+
+const plan = { lookup_key: 'mako_plan_practice_monthly', display_name: 'Practice', amount_cents: 1500, credits_per_period: 4, interval: 'month' }
+
+describe('subscriptionPlanListResponseSchema', function planSchemaSuite() {
+  it('accepts a monthly plan list', function testValid() {
+    expect(subscriptionPlanListResponseSchema.parse({ plans: [plan] }).plans).toHaveLength(1)
+  })
+
+  it('rejects a non-monthly interval and non-positive credits', function testInvalid() {
+    expect(subscriptionPlanListResponseSchema.safeParse({ plans: [{ ...plan, interval: 'year' }] }).success).toBe(false)
+    expect(subscriptionPlanListResponseSchema.safeParse({ plans: [{ ...plan, credits_per_period: 0 }] }).success).toBe(false)
+  })
+})
