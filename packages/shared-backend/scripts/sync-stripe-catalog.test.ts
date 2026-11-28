@@ -2,12 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { assertSafeKey, syncCatalog } from './sync-stripe-catalog.mjs'
 
 type FakeProduct = { id: string; name: string; tax_code: string }
-type FakePrice = { id: string; product: string; unit_amount: number; currency: string; lookup_key: string | null; active: boolean }
+type FakePrice = { id: string; product: string; unit_amount: number; currency: string; lookup_key: string | null; active: boolean; recurring?: { interval: string }; metadata?: Record<string, string> }
 
 const catalog = [
   { lookup_key: 'mako_credits_5', kind: 'credit_pack', display_name: '5 Credits', amount_cents: 2500, currency: 'usd', credits_granted: 5, tax_code: 'txcd_10000000' },
   { lookup_key: 'mako_credits_10', kind: 'credit_pack', display_name: '10 Credits', amount_cents: 4500, currency: 'usd', credits_granted: 10, tax_code: 'txcd_10000000' },
 ]
+
+const plan = { lookup_key: 'mako_plan_practice_monthly', kind: 'subscription_plan', display_name: 'Practice', amount_cents: 1500, currency: 'usd', credits_per_period: 4, interval: 'month', tax_code: 'txcd_10000000' }
 
 function createFakeStripe(knownTaxCodes = ['txcd_10000000']) {
   const products = new Map<string, FakeProduct>()
@@ -46,14 +48,14 @@ function createFakeStripe(knownTaxCodes = ['txcd_10000000']) {
       async list(params: { lookup_keys: string[]; active: boolean }) {
         return { data: prices.filter(function match(p) { return p.active && p.lookup_key !== null && params.lookup_keys.includes(p.lookup_key) }) }
       },
-      async create(params: { product: string; unit_amount: number; currency: string; lookup_key: string; transfer_lookup_key?: boolean }, options: { idempotencyKey: string }) {
+      async create(params: { product: string; unit_amount: number; currency: string; lookup_key: string; transfer_lookup_key?: boolean; recurring?: { interval: string }; metadata?: Record<string, string> }, options: { idempotencyKey: string }) {
         calls.idempotencyKeys.push(options.idempotencyKey)
         if (params.transfer_lookup_key) {
           for (const price of prices) {
             if (price.lookup_key === params.lookup_key) price.lookup_key = null
           }
         }
-        const price = { id: `price_${++priceSeq}`, product: params.product, unit_amount: params.unit_amount, currency: params.currency, lookup_key: params.lookup_key, active: true }
+        const price = { id: `price_${++priceSeq}`, product: params.product, unit_amount: params.unit_amount, currency: params.currency, lookup_key: params.lookup_key, active: true, recurring: params.recurring, metadata: params.metadata }
         prices.push(price)
         return price
       },
@@ -97,6 +99,30 @@ describe('syncCatalog', function syncCatalogSuite() {
     const old = fake.prices.find(function oldPrice(p) { return p.unit_amount === 2500 })
     expect(old).toMatchObject({ lookup_key: null, active: true })
     expect(fake.prices).toHaveLength(3)
+  })
+
+  it('creates a recurring monthly price with period credits for a plan, once', async function testRecurring() {
+    const fake = createFakeStripe()
+
+    const first = await syncCatalog({ stripe: fake.stripe, catalog: [plan] })
+    const second = await syncCatalog({ stripe: fake.stripe, catalog: [plan] })
+
+    expect(first).toHaveLength(2)
+    expect(second).toEqual([])
+    expect(fake.prices).toHaveLength(1)
+    expect(fake.prices[0]).toMatchObject({ unit_amount: 1500, lookup_key: 'mako_plan_practice_monthly', recurring: { interval: 'month' }, metadata: { credits_per_period: '4' } })
+  })
+
+  it('transfers the lookup key to a new recurring price when a plan amount changes', async function testRecurringTransfer() {
+    const fake = createFakeStripe()
+    await syncCatalog({ stripe: fake.stripe, catalog: [plan] })
+
+    const changes = await syncCatalog({ stripe: fake.stripe, catalog: [{ ...plan, amount_cents: 1800 }] })
+
+    expect(changes).toHaveLength(1)
+    expect(fake.prices).toHaveLength(2)
+    expect(fake.prices.find(function byKey(p) { return p.lookup_key === 'mako_plan_practice_monthly' })).toMatchObject({ unit_amount: 1800, recurring: { interval: 'month' } })
+    expect(fake.prices.find(function old(p) { return p.unit_amount === 1500 })).toMatchObject({ lookup_key: null, active: true })
   })
 
   it('never deletes anything', async function testNeverDeletes() {
