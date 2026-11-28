@@ -3,7 +3,7 @@
 // are appended; the write is a temp file plus rename with mode 0600.
 
 import { execFileSync } from 'node:child_process'
-import { chmodSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 
 const ASSIGNMENT = /^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)=(.*)$/
@@ -39,21 +39,23 @@ export function upsertEnv(text, updates) {
   const pending = new Map(Object.entries(updates))
   for (const [key, value] of pending) {
     for (let index = lines.length - 1; index >= 0; index -= 1) {
-      const match = ASSIGNMENT.exec(lines[index])
+      const cr = lines[index].endsWith('\r') ? '\r' : ''
+      const match = ASSIGNMENT.exec(cr ? lines[index].slice(0, -1) : lines[index])
       if (match && match[2] === key) {
-        lines[index] = `${match[1]}${key}=${value}`
+        lines[index] = `${match[1]}${key}=${value}${cr}`
         pending.delete(key)
         break
       }
     }
   }
+  const eol = text.includes('\r\n') ? '\r\n' : '\n'
   let result = lines.join('\n')
   if (pending.size > 0) {
     if (result !== '' && !result.endsWith('\n')) {
-      result += '\n'
+      result += eol
     }
     for (const [key, value] of pending) {
-      result += `${key}=${value}\n`
+      result += `${key}=${value}${eol}`
     }
   }
   return result
@@ -75,7 +77,12 @@ export function assertGitignored(path) {
 export function writeEnvFileAtomic(path, text) {
   const target = realpathSync(path)
   const temp = join(dirname(target), `.${basename(target)}.${process.pid}.tmp`)
-  writeFileSync(temp, text, { mode: 0o600 })
-  chmodSync(temp, 0o600)
-  renameSync(temp, target)
+  writeFileSync(temp, text, { mode: 0o600, flag: 'wx' })
+  try {
+    chmodSync(temp, 0o600)
+    renameSync(temp, target)
+  } catch (error) {
+    rmSync(temp, { force: true })
+    throw error
+  }
 }

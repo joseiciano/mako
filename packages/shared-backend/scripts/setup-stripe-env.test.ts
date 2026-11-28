@@ -177,6 +177,10 @@ describe('env file writer', function envWriter() {
     expect(upsertEnv('A=1', { B: '2' })).toBe('A=1\nB=2\n')
   })
 
+  it('keeps CRLF line endings on replaced and appended lines', function crlf() {
+    expect(upsertEnv('A=1\r\nSTRIPE_SECRET_KEY=old\r\n', { STRIPE_SECRET_KEY: 'new', B: '2' })).toBe('A=1\r\nSTRIPE_SECRET_KEY=new\r\nB=2\r\n')
+  })
+
   it('parses quoted values and the last assignment wins', function parse() {
     const values = parseEnv('A="quoted"\nA=\'single\'\nexport B=plain\n# C=comment\n')
     expect(values.get('A')).toBe('single')
@@ -343,12 +347,48 @@ describe('runSetup', function runSetupSuite() {
   it('passes the live flag to the catalog key check', async function liveFlagPassthrough() {
     const path = writeEnv(baseEnv.replace(/staging/g, 'prod'), '.env.production')
     const { stripe } = createFakeStripe()
-    const { prompts } = createPrompts({ secrets: [LIVE_SK, LIVE_PK] })
+    const { prompts } = createPrompts({ secrets: [LIVE_SK, LIVE_PK], confirms: [true] })
     const sync = deps(stripe, prompts)
 
     await runSetup({ environment: 'production', envFile: path, live: true, yes: true }, sync.deps)
 
     expect(sync.syncCalls).toHaveLength(1)
+  })
+})
+
+describe('production confirmations', function productionConfirms() {
+  it('still prompts for stored keys and the account with --yes', async function productionYes() {
+    const path = writeEnv(`${baseEnv.replace(/staging/g, 'prod')}STRIPE_SECRET_KEY=${LIVE_SK}\nVITE_STRIPE_PUBLISHABLE_KEY=${LIVE_PK}\n`, '.env.production')
+    const { stripe } = createFakeStripe()
+    const { prompts, questions } = createPrompts({ confirms: [true, true, true] })
+
+    await runSetup({ environment: 'production', envFile: path, live: true, yes: true }, deps(stripe, prompts).deps)
+
+    expect(questions.filter(function keep(q) { return /^Keep the/.test(q) })).toHaveLength(2)
+    expect(questions.some(function account(q) { return /^Set up production/.test(q) })).toBe(true)
+  })
+
+  it('stops in production with --yes when the account is declined', async function productionDecline() {
+    const path = writeEnv(baseEnv.replace(/staging/g, 'prod'), '.env.production')
+    const { stripe, calls } = createFakeStripe()
+    const { prompts } = createPrompts({ secrets: [LIVE_SK, LIVE_PK], confirms: [false] })
+    await expect(runSetup({ environment: 'production', envFile: path, live: true, yes: true }, deps(stripe, prompts).deps)).rejects.toThrow(/Cancelled/)
+    expect(calls.creates).toHaveLength(0)
+  })
+})
+
+describe('endpoint rerun after a Dashboard delete', function rerunSuite() {
+  it('creates a new endpoint with a new idempotency key', async function rerun() {
+    const endpoints: FakeEndpoint[] = []
+    const { stripe, calls } = createFakeStripe(endpoints)
+    for (let run = 0; run < 2; run += 1) {
+      const path = writeEnv(baseEnv)
+      const { prompts } = createPrompts({ secrets: [TEST_SK, TEST_PK] })
+      await runSetup({ environment: 'staging', envFile: path, live: false, yes: true }, deps(stripe, prompts).deps)
+      endpoints.length = 0
+    }
+    expect(calls.creates).toHaveLength(2)
+    expect(calls.creates[0].options.idempotencyKey).not.toBe(calls.creates[1].options.idempotencyKey)
   })
 })
 

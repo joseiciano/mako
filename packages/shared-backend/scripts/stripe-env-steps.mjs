@@ -1,6 +1,6 @@
 // Stripe and validation steps for setup-stripe-env.mjs. Nothing here prints a full secret.
 
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { assertFrontendOrigin } from './sync-portal-configuration.mjs'
 
 const WEBHOOK_PATH = '/api/payments/webhook'
@@ -96,7 +96,7 @@ async function createEndpoint({ stripe, url, environment, events, replaces }) {
       description: `Mako ${environment} payments webhook`,
       metadata: { managed_by: 'mako', environment },
     },
-    { idempotencyKey: `setup-webhook-${environment}-${digest(url, ...[...events].sort())}${replaces ? `-after-${replaces}` : ''}` },
+    { idempotencyKey: `setup-webhook-${environment}-${digest(url, ...[...events].sort())}${replaces ? `-after-${replaces}` : ''}-${randomUUID()}` },
   )
   return created
 }

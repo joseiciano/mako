@@ -45,6 +45,8 @@ async function resolveKey({ label, stored, prompts, yes }) {
 
 export async function runSetup({ environment, envFile, live, yes }, deps) {
   const { createStripe, prompts, webhookEvents, syncCatalog: sync, log } = deps
+  // --yes only skips confirmations in staging. Production always asks.
+  const skipConfirm = yes && environment !== 'production'
   const text = readEnvFile(envFile)
   const env = parseEnv(text)
   const { backendOrigin, frontendOrigin } = resolveOrigins({
@@ -54,14 +56,14 @@ export async function runSetup({ environment, envFile, live, yes }, deps) {
   })
   assertGitignored(envFile)
 
-  const secretKey = await resolveKey({ label: 'secret key', stored: env.get('STRIPE_SECRET_KEY'), prompts, yes })
-  const publishableKey = await resolveKey({ label: 'publishable key', stored: env.get('VITE_STRIPE_PUBLISHABLE_KEY'), prompts, yes })
+  const secretKey = await resolveKey({ label: 'secret key', stored: env.get('STRIPE_SECRET_KEY'), prompts, yes: skipConfirm })
+  const publishableKey = await resolveKey({ label: 'publishable key', stored: env.get('VITE_STRIPE_PUBLISHABLE_KEY'), prompts, yes: skipConfirm })
   assertKeyModes({ environment, live, secretKey, publishableKey })
 
   const stripe = createStripe(secretKey)
   const account = await verifyAccount(stripe)
   log(`Stripe account: ${account.id} (${account.name})`)
-  if (!yes && !await prompts.confirm(`Set up ${environment} on this Stripe account?`)) {
+  if (!skipConfirm && !await prompts.confirm(`Set up ${environment} on this Stripe account?`)) {
     throw new Error('Cancelled.')
   }
 
