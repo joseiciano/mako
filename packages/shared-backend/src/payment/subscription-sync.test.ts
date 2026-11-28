@@ -45,7 +45,7 @@ function schedule(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function setup(options: { sub?: unknown; owner?: string | null; upsertError?: unknown; live?: SubscriptionRecord | null } = {}) {
+function setup(options: { sub?: unknown; owner?: string | null; upsertError?: unknown; live?: SubscriptionRecord | null; trust?: boolean } = {}) {
   const retrieve = vi.fn().mockResolvedValue(options.sub ?? subscription())
   const priceRetrieve = vi.fn().mockImplementation(async function price(id: string) {
     return { id, lookup_key: id === 'price_i' ? 'mako_plan_intensive_monthly' : 'mako_plan_practice_monthly' }
@@ -58,7 +58,7 @@ function setup(options: { sub?: unknown; owner?: string | null; upsertError?: un
   }
   const findLiveByUser = vi.fn().mockResolvedValue(options.live ?? null)
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
-  const sync = new SubscriptionSync(stripe, lookup, { upsert, findLiveByUser }, logger)
+  const sync = new SubscriptionSync(stripe, lookup, { upsert, findLiveByUser }, logger, options.trust ?? false)
   return { sync, retrieve, priceRetrieve, upsert, findLiveByUser, logger }
 }
 
@@ -109,6 +109,24 @@ describe('SubscriptionSync', function subscriptionSyncSuite() {
     await sync.syncFromEvent(event('customer.subscription.updated', { id: 'sub_1', status: 'active', cancel_at_period_end: false }))
 
     expect(upsert).toHaveBeenCalledWith(expect.objectContaining({ status: 'canceled' }))
+  })
+
+  it('upserts the event subscription without retrieving when the trust seam is on', async function testTrust() {
+    const { sync, retrieve, upsert } = setup({ trust: true })
+
+    await sync.syncFromEvent(event('customer.subscription.updated', subscription({ status: 'past_due' })))
+
+    expect(retrieve).not.toHaveBeenCalled()
+    expect(upsert).toHaveBeenCalledWith(expect.objectContaining({ id: 'sub_1', status: 'past_due', currentPeriodEnd: new Date(PERIOD_END * 1000) }))
+  })
+
+  it('retrieves for a trusted setup when the event carries no items, and for schedule events', async function testTrustFallback() {
+    const { sync, retrieve } = setup({ trust: true })
+
+    await sync.syncFromEvent(event('customer.subscription.updated', { id: 'sub_1', status: 'active' }))
+    await sync.syncFromEvent(event('subscription_schedule.updated', { id: 'sub_sched_1', subscription: 'sub_1' }))
+
+    expect(retrieve).toHaveBeenCalledTimes(2)
   })
 
   it('syncs a deleted subscription as canceled from Stripe', async function testDeleted() {

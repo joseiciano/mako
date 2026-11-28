@@ -152,6 +152,41 @@ describe('InvoiceFulfillment.fulfill', function fulfillSuite() {
     expect(grantCredits).toHaveBeenCalledTimes(1)
   })
 
+  it('trusts the embedded expanded price and subscription metadata when the seam is on', async function testTrustEmbedded() {
+    const invoice = buildInvoice({
+      parent: { type: 'subscription_details', subscription_details: { subscription: 'sub_1', metadata: { user_id: 'user-1' } } },
+      lines: {
+        object: 'list',
+        data: [subscriptionLine({ id: 'price_practice', lookup_key: 'mako_plan_practice_monthly' } as never)],
+        has_more: false,
+      },
+    })
+    const { fulfillment, pricesRetrieve, subscriptionsRetrieve, grantCredits } = setup({ trust: true })
+
+    expect(await fulfillment.fulfill(invoice)).toBe('granted')
+    expect(pricesRetrieve).not.toHaveBeenCalled()
+    expect(subscriptionsRetrieve).not.toHaveBeenCalled()
+    expect(grantCredits).toHaveBeenCalledWith(expect.objectContaining({ userId: 'user-1', stripeSourceId: 'in_1' }))
+  })
+
+  it('ignores an embedded price object and retrieves when the seam is off', async function testProductionRetrievesPrice() {
+    const invoice = buildInvoice({
+      parent: { type: 'subscription_details', subscription_details: { subscription: 'sub_1', metadata: { user_id: 'user-9' } } },
+      lines: {
+        object: 'list',
+        data: [subscriptionLine({ id: 'price_practice', lookup_key: 'mako_plan_intensive_monthly' } as never)],
+        has_more: false,
+      },
+    })
+    const { fulfillment, invoicesRetrieve, pricesRetrieve, subscriptionsRetrieve, grantCredits } = setup({ invoice })
+
+    expect(await fulfillment.fulfill(invoice)).toBe('granted')
+    expect(invoicesRetrieve).toHaveBeenCalledWith('in_1')
+    expect(pricesRetrieve).toHaveBeenCalledWith('price_practice')
+    expect(subscriptionsRetrieve).toHaveBeenCalledWith('sub_1')
+    expect(grantCredits).toHaveBeenCalledWith(expect.objectContaining({ userId: 'user-1', creditsGranted: 4 }))
+  })
+
   it('reads the price lookup key once per price id across invoices', async function testCache() {
     const { fulfillment, pricesRetrieve } = setup()
 

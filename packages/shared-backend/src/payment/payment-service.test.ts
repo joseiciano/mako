@@ -624,7 +624,7 @@ describe('PaymentService checkout webhook dispatch', function checkoutDispatchSu
       type: 'checkout.session.completed',
       data: { object: checkoutSession() },
     } as unknown as Stripe.Event)
-    const service = new PaymentService(stripe, creditService, CREDIT_PACKAGES, noopLogger, { trustEventLineItems: true })
+    const service = new PaymentService(stripe, creditService, CREDIT_PACKAGES, noopLogger, { trustEventPayload: true })
 
     await webhook(service)
 

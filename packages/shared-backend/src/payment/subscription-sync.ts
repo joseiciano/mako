@@ -31,8 +31,9 @@ export function isSubscriptionSyncEvent(event: Stripe.Event): boolean {
 
 /**
  * Keeps `stripe_subscriptions` equal to Stripe's current state. Events only say
- * which subscription changed: the subscription is always retrieved from Stripe
- * and upserted, so a late or replayed event writes the same current state.
+ * which subscription changed: the subscription is retrieved from Stripe
+ * and upserted (only with `trustEventPayload`, local fakes, is the event's own
+ * subscription object used), so a late or replayed event writes the same current state.
  * Stripe and database failures propagate so the webhook returns 5xx; unmapped
  * users, unrecognized plans, and duplicate live subscriptions are logged and
  * acknowledged because a retry cannot fix them.
@@ -43,6 +44,7 @@ export class SubscriptionSync {
     private readonly userLookup: SubscriptionUserLookup,
     private readonly store: SubscriptionStore,
     private readonly logger: PaymentServiceLogger,
+    private readonly trustEventPayload: boolean = false,
   ) {}
 
   async syncFromEvent(event: Stripe.Event): Promise<void> {
@@ -51,11 +53,12 @@ export class SubscriptionSync {
       this.logger.info('subscription.schedule_without_subscription', { eventType: event.type })
       return
     }
-    await this.syncSubscription(subscriptionId)
+    const embedded = this.trustEventPayload ? embeddedSubscription(event) : null
+    await this.syncSubscription(subscriptionId, embedded ?? undefined)
   }
 
-  async syncSubscription(subscriptionId: string): Promise<SubscriptionSyncOutcome> {
-    const subscription = await this.stripe.subscriptions.retrieve(subscriptionId, { expand: ['schedule'] })
+  async syncSubscription(subscriptionId: string, trusted?: Stripe.Subscription): Promise<SubscriptionSyncOutcome> {
+    const subscription = trusted ?? await this.stripe.subscriptions.retrieve(subscriptionId, { expand: ['schedule'] })
     const customerId = idOf(subscription.customer)
     const metadataUserId = subscription.metadata?.user_id
 
@@ -143,6 +146,14 @@ export class SubscriptionSync {
       : price.deleted ? null : price.lookup_key
     return nextKey && nextKey !== currentLookupKey ? nextKey : null
   }
+}
+
+function embeddedSubscription(event: Stripe.Event): Stripe.Subscription | null {
+  if (!event.type.startsWith('customer.subscription.')) {
+    return null
+  }
+  const object = event.data.object as Stripe.Subscription
+  return object.items?.data?.length ? object : null
 }
 
 function linkedSubscriptionId(event: Stripe.Event): string | null {

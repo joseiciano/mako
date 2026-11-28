@@ -26,13 +26,13 @@ function buildSession(overrides: SessionOverrides = {}): Stripe.Checkout.Session
   } as unknown as Stripe.Checkout.Session
 }
 
-function setup(options: { trustEventLineItems?: boolean; retrieved?: Stripe.Checkout.Session } = {}) {
+function setup(options: { trustEventPayload?: boolean; retrieved?: Stripe.Checkout.Session } = {}) {
   const retrieve = vi.fn().mockResolvedValue(options.retrieved ?? buildSession())
   const grantCredits = vi.fn().mockResolvedValue({})
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
   const stripe = { checkout: { sessions: { retrieve } } } as unknown as Stripe
   const creditService = { grantCredits } as unknown as CreditService
-  const fulfillment = new CheckoutFulfillment(stripe, creditService, logger, options.trustEventLineItems ?? false)
+  const fulfillment = new CheckoutFulfillment(stripe, creditService, logger, options.trustEventPayload ?? false)
   return { fulfillment, retrieve, grantCredits, logger }
 }
 
@@ -73,7 +73,7 @@ describe('CheckoutFulfillment', function fulfillmentSuite() {
 
   it('ignores event line items and retrieves in production configuration', async function testProductionRetrieves() {
     const forged = buildSession({ line_items: { object: 'list', data: [{ price: { lookup_key: 'mako_credits_20' }, quantity: 1 }] }, amount_total: 8000 })
-    const { fulfillment, retrieve, grantCredits } = setup({ trustEventLineItems: false })
+    const { fulfillment, retrieve, grantCredits } = setup({ trustEventPayload: false })
 
     await fulfillment.fulfill(forged)
 
@@ -82,7 +82,7 @@ describe('CheckoutFulfillment', function fulfillmentSuite() {
   })
 
   it('uses event line items without retrieving when local trust is enabled', async function testLocalSeam() {
-    const { fulfillment, retrieve, grantCredits } = setup({ trustEventLineItems: true })
+    const { fulfillment, retrieve, grantCredits } = setup({ trustEventPayload: true })
 
     await fulfillment.fulfill(buildSession())
 
@@ -91,7 +91,7 @@ describe('CheckoutFulfillment', function fulfillmentSuite() {
   })
 
   it('still retrieves when local trust is enabled but the event has no line items', async function testLocalFallback() {
-    const { fulfillment, retrieve } = setup({ trustEventLineItems: true })
+    const { fulfillment, retrieve } = setup({ trustEventPayload: true })
 
     await fulfillment.fulfill(buildSession({ line_items: undefined }))
 

@@ -554,7 +554,7 @@ export function createApp(): Hono<{ Bindings: WorkerBindings }> {
       )
       const trustEventPayload = Boolean(context.bindings?.STRIPE_API_BASE_URL?.trim())
       return new PaymentService(stripe, creditService, CREDIT_PACKAGES, consolePaymentLogger, {
-        trustEventLineItems: trustEventPayload,
+        trustEventPayload,
         invoiceFulfillment: new InvoiceFulfillment(
           stripe,
           creditService,
@@ -567,6 +567,7 @@ export function createApp(): Hono<{ Bindings: WorkerBindings }> {
           new StripeCustomerRepository(queryExecutor),
           new SubscriptionRepository(queryExecutor),
           consolePaymentLogger,
+          trustEventPayload,
         ),
       })
     },

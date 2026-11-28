@@ -13,7 +13,7 @@ import { isSubscriptionSyncEvent, type SubscriptionSync } from './subscription-s
 
 export type PaymentServiceOptions = {
   /** Local only: fulfill from the event's embedded line items instead of retrieving the session. */
-  trustEventLineItems?: boolean
+  trustEventPayload?: boolean
   /** Keeps stripe_subscriptions in step with Stripe; subscription events are acknowledged without it. */
   subscriptionSync?: Pick<SubscriptionSync, 'syncFromEvent' | 'syncSubscription'>
   /** Grants plan credits from paid subscription invoices; invoice events are acknowledged without it. */
@@ -32,7 +32,7 @@ export class PaymentService {
     private readonly logger: PaymentServiceLogger,
     options: PaymentServiceOptions = {},
   ) {
-    this.fulfillment = new CheckoutFulfillment(stripe, creditService, logger, options.trustEventLineItems ?? false)
+    this.fulfillment = new CheckoutFulfillment(stripe, creditService, logger, options.trustEventPayload ?? false)
     this.subscriptionSync = options.subscriptionSync ?? null
     this.invoiceFulfillment = options.invoiceFulfillment ?? null
   }

@@ -19,14 +19,14 @@ type UnfulfillableReason =
 /**
  * Seam for loading the session a grant is based on. Production always retrieves
  * it from Stripe with line items expanded; the event payload is only used when
- * `trustEventLineItems` is set (local fakes, where `STRIPE_API_BASE_URL` is set).
+ * `trustEventPayload` is set (local fakes, where `STRIPE_API_BASE_URL` is set).
  */
 export async function retrieveCheckoutSession(
   stripe: Stripe,
   eventSession: Stripe.Checkout.Session,
-  trustEventLineItems: boolean,
+  trustEventPayload: boolean,
 ): Promise<Stripe.Checkout.Session> {
-  if (trustEventLineItems && eventSession.line_items?.data) {
+  if (trustEventPayload && eventSession.line_items?.data) {
     return eventSession
   }
   return stripe.checkout.sessions.retrieve(eventSession.id, { expand: ['line_items'] })
@@ -37,7 +37,7 @@ export class CheckoutFulfillment {
     private readonly stripe: Stripe,
     private readonly creditService: CreditService,
     private readonly logger: PaymentServiceLogger,
-    private readonly trustEventLineItems: boolean,
+    private readonly trustEventPayload: boolean,
   ) {}
 
   /**
@@ -51,7 +51,7 @@ export class CheckoutFulfillment {
    * idempotent duplicate path when the PaymentIntent is already recorded.
    */
   async fulfill(eventSession: Stripe.Checkout.Session): Promise<CheckoutFulfillmentOutcome> {
-    const session = await retrieveCheckoutSession(this.stripe, eventSession, this.trustEventLineItems)
+    const session = await retrieveCheckoutSession(this.stripe, eventSession, this.trustEventPayload)
 
     if (session.payment_status !== 'paid') {
       this.logger.info('checkout.session.awaiting_async_payment', { sessionId: session.id })

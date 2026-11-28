@@ -30,14 +30,14 @@ const isolateLookupKeyCache = new Map<string, string | null>()
 /**
  * Seam for loading the invoice a grant is based on. Production always retrieves it
  * from Stripe (lines come with it); the event payload is only used when
- * `trustEventInvoice` is set (local fakes, where `STRIPE_API_BASE_URL` is set).
+ * `trustEventPayload` is set (local fakes, where `STRIPE_API_BASE_URL` is set).
  */
 export async function retrieveInvoice(
   stripe: Stripe,
   eventInvoice: Stripe.Invoice,
-  trustEventInvoice: boolean,
+  trustEventPayload: boolean,
 ): Promise<Stripe.Invoice> {
-  if (trustEventInvoice && eventInvoice.lines?.data) {
+  if (trustEventPayload && eventInvoice.lines?.data) {
     return eventInvoice
   }
   return stripe.invoices.retrieve(eventInvoice.id as string)
@@ -49,7 +49,7 @@ export class InvoiceFulfillment {
     private readonly creditService: CreditService,
     private readonly userLookup: SubscriptionUserLookup,
     private readonly logger: PaymentServiceLogger,
-    private readonly trustEventInvoice: boolean,
+    private readonly trustEventPayload: boolean,
     private readonly lookupKeyCache: Map<string, string | null> = isolateLookupKeyCache,
   ) {}
 
@@ -64,7 +64,7 @@ export class InvoiceFulfillment {
    * fulfillment: the invoice id is the only idempotency key.
    */
   async fulfill(eventInvoice: Stripe.Invoice): Promise<InvoiceFulfillmentOutcome> {
-    const invoice = await retrieveInvoice(this.stripe, eventInvoice, this.trustEventInvoice)
+    const invoice = await retrieveInvoice(this.stripe, eventInvoice, this.trustEventPayload)
 
     if (!invoice.billing_reason || !GRANTING_BILLING_REASONS.includes(invoice.billing_reason)) {
       this.logIgnored(invoice)
@@ -82,12 +82,13 @@ export class InvoiceFulfillment {
     if (subscriptionLines.length !== 1) {
       return this.unfulfillable(invoice, 'line_count')
     }
-    const priceId = idOf(subscriptionLines[0].pricing?.price_details?.price)
+    const price = subscriptionLines[0].pricing?.price_details?.price
+    const priceId = idOf(price)
     if (!priceId) {
       return this.unfulfillable(invoice, 'missing_price')
     }
 
-    const lookupKey = await this.lookupKeyOf(priceId)
+    const lookupKey = await this.lookupKeyOf(priceId, price)
     const item = lookupKey ? findCatalogItem(lookupKey) : undefined
     if (!item || item.kind !== 'subscription_plan') {
       return this.unfulfillable(invoice, 'unknown_lookup_key', lookupKey)
@@ -105,11 +106,11 @@ export class InvoiceFulfillment {
       return this.unfulfillable(invoice, 'missing_customer', lookupKey, item.amount_cents)
     }
 
-    const subscription = await this.stripe.subscriptions.retrieve(subscriptionId)
-    const resolution = await resolveSubscriptionUser(this.userLookup, subscription.metadata?.user_id, customerId)
+    const metadataUserId = await this.subscriptionUserId(invoice, subscriptionId)
+    const resolution = await resolveSubscriptionUser(this.userLookup, metadataUserId, customerId)
     if (resolution.userId === null) {
       return this.unfulfillable(invoice, resolution.reason, lookupKey, item.amount_cents, {
-        metadataUserId: subscription.metadata?.user_id ?? null,
+        metadataUserId: metadataUserId ?? null,
         ownerUserId: resolution.ownerUserId,
       })
     }
@@ -128,8 +129,8 @@ export class InvoiceFulfillment {
     let userId: string | null = null
     try {
       if (subscriptionId && customerId) {
-        const subscription = await this.stripe.subscriptions.retrieve(subscriptionId)
-        const resolution = await resolveSubscriptionUser(this.userLookup, subscription.metadata?.user_id, customerId)
+        const metadataUserId = await this.subscriptionUserId(eventInvoice, subscriptionId)
+        const resolution = await resolveSubscriptionUser(this.userLookup, metadataUserId, customerId)
         userId = resolution.userId
       }
     } catch {
@@ -199,7 +200,23 @@ export class InvoiceFulfillment {
     return 'granted'
   }
 
-  private async lookupKeyOf(priceId: string): Promise<string | null> {
+  /**
+   * The subscription's `metadata.user_id`. Production retrieves the subscription;
+   * with `trustEventPayload` the invoice's embedded `subscription_details.metadata` is used.
+   */
+  private async subscriptionUserId(invoice: Stripe.Invoice, subscriptionId: string): Promise<string | undefined> {
+    const embedded = invoice.parent?.subscription_details?.metadata
+    if (this.trustEventPayload && embedded) {
+      return embedded.user_id
+    }
+    const subscription = await this.stripe.subscriptions.retrieve(subscriptionId)
+    return subscription.metadata?.user_id
+  }
+
+  private async lookupKeyOf(priceId: string, embeddedPrice: unknown): Promise<string | null> {
+    if (this.trustEventPayload && typeof embeddedPrice === 'object' && embeddedPrice !== null && 'lookup_key' in embeddedPrice) {
+      return (embeddedPrice as { lookup_key: string | null }).lookup_key ?? null
+    }
     const cached = this.lookupKeyCache.get(priceId)
     if (cached !== undefined) {
       return cached
