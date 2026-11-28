@@ -102,6 +102,8 @@ Application logs must never contain recipient addresses, verification URLs, toke
 
 **Staging optionality**: staging may omit both Stripe secrets until payment testing begins. The Worker still deploys and unrelated routes remain available; payment-client calls use a disabled fallback key, and the webhook endpoint returns `500 Webhook secret is not configured.` Production CI requires both values.
 
+**Frontend origin**: `FRONTEND_ORIGIN` (non-secret GitHub variable, rendered into the backend `wrangler.jsonc` vars) sets the origin used in the Checkout `return_url`. Production CI requires it and accepts only an `https` origin; staging may omit it like the Stripe secrets (the committed value stays) and may use `http`. Checkout returns `500` when the value is unset.
+
 **Webhook endpoint**: register `https://api.mako.example.com/api/payments/webhook` in the Stripe Dashboard. For local testing, use the Stripe CLI to forward events (see `docs/system/local-testing.md`).
 
 ### Rate Limiters

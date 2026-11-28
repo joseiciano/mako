@@ -89,7 +89,7 @@ Application and runtime values:
 | `EMAIL_SENDING_DOMAIN` | Environment-specific sending domain, created by `scripts/bootstrap.sh` in that zone | `mail.staging.example.com` |
 | `FRONTEND_CUSTOM_DOMAIN` | Custom domain the frontend Worker deploys to (`wrangler deploy --domain`); required in production, optional in staging | `makocode.app` |
 | `BACKEND_CUSTOM_DOMAIN` | Custom domain the backend Worker deploys to (`wrangler deploy --domain`); required in production, optional in staging | `api.makocode.app` |
-| `FRONTEND_ORIGIN` | Public frontend origin the backend uses to build the Stripe Checkout `return_url` (`<origin>/billing?session_id={CHECKOUT_SESSION_ID}`); CI renders it into the committed `wrangler.jsonc` var, and checkout returns 500 when it is unset | Scheme and host, no path, e.g. `https://app.example.com` |
+| `FRONTEND_ORIGIN` | Public frontend origin the backend uses to build the Stripe Checkout `return_url` (`<origin>/billing?session_id={CHECKOUT_SESSION_ID}`); CI renders it into the committed `wrangler.jsonc` var, and checkout returns 500 when it is unset. Required in production (https only); staging may omit it like the Stripe secrets, which keeps the committed local default, and may use `http` | Scheme and host, no path, e.g. `https://app.example.com` |
 
 The committed Wrangler config derives `AUTH_EMAIL_FROM` as `noreply@${EMAIL_SENDING_DOMAIN}` (CI renders it into the committed `noreply@example.invalid` placeholder), exposes it to `backend-rest` as a non-secret plain-text binding, and restricts the `EMAIL` binding's sender allowlist to that address. `AUTH_EMAIL_FROM` is not stored in GitHub.
 
