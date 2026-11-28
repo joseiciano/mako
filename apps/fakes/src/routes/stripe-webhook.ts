@@ -86,11 +86,11 @@ export const buildCheckoutCompletedEvent = (input: {
   },
 })
 
-const isNonEmptyString = (value: unknown): value is string =>
+export const isNonEmptyString = (value: unknown): value is string =>
   typeof value === 'string' && value.trim().length > 0
 
 /** Signs the payload with the local webhook secret and posts it to the backend webhook route. */
-const postSignedEvent = async (payload: string): Promise<Response> => {
+export const postSignedEvent = async (payload: string): Promise<Response> => {
   const secret = process.env.STRIPE_WEBHOOK_SECRET || DEFAULT_WEBHOOK_SECRET
   const backendUrl = (process.env.FAKES_BACKEND_URL || DEFAULT_BACKEND_URL).replace(/\/+$/, '')
   let backendResponse: Response
