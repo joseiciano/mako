@@ -1,6 +1,6 @@
 export { registerPaymentController, type PaymentControllerOptions } from './payment-controller'
 export { CheckoutService, buildCheckoutSessionParams, type CheckoutSessionParamsInput } from './checkout-service'
-export { PaymentService } from './payment-service'
+export { PaymentService, type PaymentServiceOptions } from './payment-service'
 export { createStripeClient, type StripeClient } from './stripe-client'
 export { StripeCustomerService } from './stripe-customer-service'
 export { StripeCustomerRepository, type StripeCustomerUser } from './stripe-customer-repository'
