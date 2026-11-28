@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { creditPackageListResponseSchema } from '@mako/shared'
 import { CREDIT_PACKAGES } from './credit-packages'
 import { PaymentService } from './payment-service'
 import { CreditIdempotencyConflictError } from '../credit/types'
@@ -38,11 +39,22 @@ describe('PaymentService', function paymentServiceSuite() {
 
       expect(packages).toHaveLength(3)
       expect(packages[0]).toEqual({
-        package_id: 'credits_5',
+        package_id: 'mako_credits_5',
         display_name: '5 Credits',
         amount_cents: 2500,
         credits_granted: 5,
       })
+    })
+  })
+
+  describe('packages response contract', function packagesContractSuite() {
+    it('serves catalog lookup keys inside the unchanged { packages } response shape', function testShape() {
+      const service = new PaymentService(createMockStripe(), createMockCreditService(), CREDIT_PACKAGES, noopLogger)
+
+      const body = creditPackageListResponseSchema.parse({ packages: service.listPackages() })
+
+      expect(body.packages.map(function id(p) { return p.package_id })).toEqual(['mako_credits_5', 'mako_credits_10', 'mako_credits_20'])
+      expect(Object.keys(body.packages[0]).sort()).toEqual(['amount_cents', 'credits_granted', 'display_name', 'package_id'])
     })
   })
 
@@ -52,7 +64,7 @@ describe('PaymentService', function paymentServiceSuite() {
       const creditService = createMockCreditService()
       const service = new PaymentService(stripe, creditService, CREDIT_PACKAGES, noopLogger)
 
-      await expect(service.createPaymentIntent(null, 'credits_5')).rejects.toBeInstanceOf(PaymentUnauthorizedError)
+      await expect(service.createPaymentIntent(null, 'mako_credits_5')).rejects.toBeInstanceOf(PaymentUnauthorizedError)
     })
 
     it('throws PaymentPackageNotFoundError for unknown package_id', async function testUnknownPackage() {
@@ -71,13 +83,13 @@ describe('PaymentService', function paymentServiceSuite() {
       const mockPaymentIntent = { id: 'pi_123', client_secret: 'secret_123' }
       vi.mocked(stripe.paymentIntents.create).mockResolvedValue(mockPaymentIntent as any)
 
-      const result = await service.createPaymentIntent(session, 'credits_5')
+      const result = await service.createPaymentIntent(session, 'mako_credits_5')
 
       expect(stripe.paymentIntents.create).toHaveBeenCalledWith({
         amount: 2500,
         currency: 'usd',
         metadata: {
-          package_id: 'credits_5',
+          package_id: 'mako_credits_5',
           user_id: 'user-123',
         },
       })
@@ -86,6 +98,25 @@ describe('PaymentService', function paymentServiceSuite() {
   })
 
   describe('handleWebhook', function handleWebhookSuite() {
+    it('legacy credits_N package ids resolve through the alias map and grant the catalog credits', async function testLegacyAlias() {
+      const stripe = createMockStripe()
+      const creditService = createMockCreditService()
+      const service = new PaymentService(stripe, creditService, CREDIT_PACKAGES, noopLogger)
+      const event = {
+        type: 'payment_intent.succeeded',
+        data: { object: { id: 'pi_old', amount_received: 4500, metadata: { package_id: 'credits_10', user_id: 'user-123' } } },
+      }
+      vi.mocked(stripe.webhooks.constructEventAsync).mockResolvedValue(event as unknown as Stripe.Event)
+
+      await service.handleWebhook('raw-body', 'sig', 'whsec')
+
+      expect(creditService.grantCredits).toHaveBeenCalledWith(expect.objectContaining({
+        creditsGranted: 10,
+        stripeSourceId: 'pi_old',
+        sourceType: 'payment_intent',
+      }))
+    })
+
     it('payment_intent.succeeded calls creditService.grantCredits with correct args', async function testSucceededGrantsCredits() {
       const stripe = createMockStripe()
       const creditService = createMockCreditService()
@@ -97,7 +128,7 @@ describe('PaymentService', function paymentServiceSuite() {
           object: {
             id: 'pi_1',
             amount_received: 2500,
-            metadata: { package_id: 'credits_5', user_id: 'user-123' },
+            metadata: { package_id: 'mako_credits_5', user_id: 'user-123' },
           },
         },
       }

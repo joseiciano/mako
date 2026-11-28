@@ -1,10 +1,14 @@
 import type { CreditPackage } from '@mako/shared'
+import { listCatalogItems } from './catalog'
 
-export const CREDIT_PACKAGES: readonly CreditPackage[] = [
-  { package_id: 'credits_5', display_name: '5 Credits', amount_cents: 2500, credits_granted: 5 },
-  { package_id: 'credits_10', display_name: '10 Credits', amount_cents: 4500, credits_granted: 10 },
-  { package_id: 'credits_20', display_name: '20 Credits', amount_cents: 8000, credits_granted: 20 },
-]
+export const CREDIT_PACKAGES: readonly CreditPackage[] = listCatalogItems('credit_pack').map(function toPackage(item) {
+  return {
+    package_id: item.lookup_key,
+    display_name: item.display_name,
+    amount_cents: item.amount_cents,
+    credits_granted: item.credits_granted,
+  }
+})
 
 export function listCreditPackages(): CreditPackage[] {
   return CREDIT_PACKAGES.map(function clone(pkg) { return { ...pkg } })

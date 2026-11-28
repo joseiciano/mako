@@ -9,6 +9,7 @@ import {
   type AccountSession,
   type PaymentServiceLogger,
 } from './types'
+import { resolveLegacyPackageId } from './catalog'
 
 export class PaymentService {
   constructor(
@@ -94,7 +95,8 @@ export class PaymentService {
       return
     }
 
-    const pkg = this.packages.find(function matchId(p) { return p.package_id === packageId })
+    const lookupKey = resolveLegacyPackageId(packageId) ?? packageId
+    const pkg = this.packages.find(function matchId(p) { return p.package_id === lookupKey })
 
     if (!pkg) {
       this.logger.error('payment_intent.succeeded.unknown_package', { stripePaymentIntentId, packageId })
