@@ -1,4 +1,5 @@
 export { registerPaymentController, type PaymentControllerOptions } from './payment-controller'
+export { CheckoutService, buildCheckoutSessionParams, type CheckoutSessionParamsInput } from './checkout-service'
 export { PaymentService } from './payment-service'
 export { createStripeClient, type StripeClient } from './stripe-client'
 export { StripeCustomerService } from './stripe-customer-service'
@@ -8,6 +9,8 @@ export { CATALOG, findCatalogItem, listCatalogItems, resolveLegacyPackageId, typ
 export { CREDIT_PACKAGES, findCreditPackage, listCreditPackages } from './credit-packages'
 export {
   CatalogPriceMissingError,
+  CheckoutConfigurationError,
+  CheckoutSessionNotFoundError,
   PaymentPackageNotFoundError,
   PaymentUnauthorizedError,
   PaymentValidationError,
