@@ -9,9 +9,11 @@ import {
 import { AccountService } from './account-service'
 import {
   AccountNotFoundError,
+  AccountSubscriptionCancelError,
   AccountUnauthorizedError,
   AccountValidationError,
   type AccountSession,
+  type AccountSubscriptionCanceller,
 } from './types'
 
 const activeSession: AccountSession = {
@@ -443,3 +445,170 @@ function createDeleteQueryExecutor(options: { didDelete: boolean }): SqlQueryExe
     },
   }
 }
+
+describe('AccountService subscription cancellation', function subscriptionSuite() {
+  const noopCleanup = async function noopCleanupWorkflow() {}
+
+  function createCanceller(
+    liveIds: string[],
+    cancelSubscription: AccountSubscriptionCanceller['cancelSubscription'] = async function ok() {},
+  ) {
+    return {
+      listLiveSubscriptionIds: vi.fn(async function list() {
+        return liveIds
+      }),
+      cancelSubscription: vi.fn(cancelSubscription),
+    }
+  }
+
+  function createLogger() {
+    return { info: vi.fn(), error: vi.fn() }
+  }
+
+  it('cancels every live subscription before the demo-mode soft delete', async function run() {
+    const order: string[] = []
+    const canceller = createCanceller(['sub_1', 'sub_2'], async function cancel(id) {
+      order.push(`cancel:${id}`)
+    })
+    const accountRepository = new AccountRepository({
+      dataSource: createInMemoryAccountDataSource([]),
+      queryExecutor: createDeleteQueryExecutor({ didDelete: true }),
+    })
+    vi.spyOn(accountRepository, 'deleteAccount').mockImplementation(async function del() {
+      order.push('soft-delete')
+      return true
+    })
+    const logger = createLogger()
+    const service = new AccountService(
+      accountRepository, noopCleanup, logger, undefined, undefined, canceller,
+    )
+
+    await expect(service.deleteAccount(activeSession)).resolves.toEqual({ success: true })
+
+    expect(canceller.listLiveSubscriptionIds).toHaveBeenCalledWith(activeSession.userId)
+    expect(order).toEqual(['cancel:sub_1', 'cancel:sub_2', 'soft-delete'])
+    expect(logger.info).toHaveBeenCalledWith('account_delete.subscription_cancelled', {
+      userId: activeSession.userId,
+      subscriptionId: 'sub_1',
+    })
+    expect(logger.info).toHaveBeenCalledWith('account_delete.subscription_cancelled', {
+      userId: activeSession.userId,
+      subscriptionId: 'sub_2',
+    })
+  })
+
+  it('cancels subscriptions before the premium cancellation transaction starts', async function run() {
+    const order: string[] = []
+    const canceller = createCanceller(['sub_1'], async function cancel() {
+      order.push('cancel')
+    })
+    const premiumCancellationService = {
+      cancelUpcomingInterviewsForUser: vi.fn(async function transaction() {
+        order.push('transaction')
+        return { outcome: 'cancelled', count: 0 }
+      }),
+    } as unknown as PremiumCancellationService
+    const service = new AccountService(
+      new AccountRepository({
+        dataSource: createInMemoryAccountDataSource([]),
+        queryExecutor: createDeleteQueryExecutor({ didDelete: true }),
+      }),
+      noopCleanup,
+      undefined,
+      premiumCancellationService,
+      async function persist() {},
+      canceller,
+    )
+
+    await service.deleteAccount(activeSession)
+
+    expect(order).toEqual(['cancel', 'transaction'])
+  })
+
+  it('deletes as before when the user has no live subscriptions', async function run() {
+    const canceller = createCanceller([])
+    const service = new AccountService(
+      new AccountRepository({
+        dataSource: createInMemoryAccountDataSource([]),
+        queryExecutor: createDeleteQueryExecutor({ didDelete: true }),
+      }),
+      noopCleanup, undefined, undefined, undefined, canceller,
+    )
+
+    await expect(service.deleteAccount(activeSession)).resolves.toEqual({ success: true })
+    expect(canceller.cancelSubscription).not.toHaveBeenCalled()
+  })
+
+  it('blocks deletion with AccountSubscriptionCancelError and soft-deletes nothing when Stripe fails', async function run() {
+    const canceller = createCanceller(['sub_1'], async function fail() {
+      throw new Error('stripe down')
+    })
+    const accountRepository = new AccountRepository({
+      dataSource: createInMemoryAccountDataSource([]),
+      queryExecutor: createDeleteQueryExecutor({ didDelete: true }),
+    })
+    const deleteSpy = vi.spyOn(accountRepository, 'deleteAccount')
+    const invalidateSpy = vi.spyOn(accountRepository, 'invalidateSessions')
+    const cleanup = vi.fn(noopCleanup)
+    const premiumCancellationService = {
+      cancelUpcomingInterviewsForUser: vi.fn(),
+    } as unknown as PremiumCancellationService
+    const logger = createLogger()
+    const service = new AccountService(
+      accountRepository, cleanup, logger, premiumCancellationService, async function persist() {}, canceller,
+    )
+
+    await expect(service.deleteAccount(activeSession)).rejects.toBeInstanceOf(
+      AccountSubscriptionCancelError,
+    )
+
+    expect(premiumCancellationService.cancelUpcomingInterviewsForUser).not.toHaveBeenCalled()
+    expect(deleteSpy).not.toHaveBeenCalled()
+    expect(invalidateSpy).not.toHaveBeenCalled()
+    expect(cleanup).not.toHaveBeenCalled()
+    expect(logger.error).toHaveBeenCalledWith('account_delete.subscription_cancel_failed', {
+      userId: activeSession.userId,
+      subscriptionId: 'sub_1',
+    })
+  })
+
+  it('stops at the first failure and a retry succeeds once Stripe recovers', async function run() {
+    let healthy = false
+    const canceller = createCanceller(['sub_1', 'sub_2'], async function cancel(id) {
+      if (id === 'sub_2' && !healthy) throw new Error('stripe down')
+    })
+    const service = new AccountService(
+      new AccountRepository({
+        dataSource: createInMemoryAccountDataSource([]),
+        queryExecutor: createDeleteQueryExecutor({ didDelete: true }),
+      }),
+      noopCleanup, undefined, undefined, undefined, canceller,
+    )
+
+    await expect(service.deleteAccount(activeSession)).rejects.toBeInstanceOf(
+      AccountSubscriptionCancelError,
+    )
+    healthy = true
+    await expect(service.deleteAccount(activeSession)).resolves.toEqual({ success: true })
+  })
+
+  it('also blocks when listing live subscriptions fails', async function run() {
+    const canceller = {
+      listLiveSubscriptionIds: vi.fn(async function list(): Promise<string[]> {
+        throw new Error('db down')
+      }),
+      cancelSubscription: vi.fn(),
+    }
+    const service = new AccountService(
+      new AccountRepository({
+        dataSource: createInMemoryAccountDataSource([]),
+        queryExecutor: createDeleteQueryExecutor({ didDelete: true }),
+      }),
+      noopCleanup, undefined, undefined, undefined, canceller,
+    )
+
+    await expect(service.deleteAccount(activeSession)).rejects.toBeInstanceOf(
+      AccountSubscriptionCancelError,
+    )
+  })
+})

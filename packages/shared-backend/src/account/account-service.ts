@@ -8,12 +8,14 @@ import { AccountRepository } from './account-repository'
 import {
   AccountForbiddenError,
   AccountNotFoundError,
+  AccountSubscriptionCancelError,
   AccountUnauthorizedError,
   authenticatedUserIdSchema,
   parseCompanyRequest,
   parseProfileUpdateInput,
   type AccountServiceLogger,
   type AccountSession,
+  type AccountSubscriptionCanceller,
   type UserCompany,
 } from './types'
 
@@ -35,6 +37,7 @@ export class AccountService {
       event: unknown,
       queryExecutor: SqlQueryExecutor,
     ) => Promise<void>,
+    private readonly subscriptionCanceller?: AccountSubscriptionCanceller,
   ) {}
 
   async getAccount(session: AccountSession | null): Promise<AccountProfile> {
@@ -70,6 +73,11 @@ export class AccountService {
     session: AccountSession | null,
   ): Promise<DeleteAccountResponse> {
     const userSession = this.requireSession(session)
+
+    // Stripe calls cannot roll back, so they run before (never inside) the
+    // deletion transaction. A failure here aborts the delete with nothing
+    // soft-deleted and no session revoked, so the user can retry.
+    await this.cancelLiveSubscriptions(userSession.userId)
 
     // All-or-nothing: when the premium cancellation service is configured, the
     // cancellation + refund + outbox work and the account soft-delete run in
@@ -240,6 +248,31 @@ export class AccountService {
 
     if (!deleted) throw new AccountNotFoundError('Employment record not found.')
     return { success: true }
+  }
+
+  private async cancelLiveSubscriptions(userId: string): Promise<void> {
+    if (!this.subscriptionCanceller) {
+      return
+    }
+
+    let subscriptionId: string | undefined
+    try {
+      const subscriptionIds = await this.subscriptionCanceller.listLiveSubscriptionIds(userId)
+      for (const id of subscriptionIds) {
+        subscriptionId = id
+        await this.subscriptionCanceller.cancelSubscription(id)
+        this.logger.info('account_delete.subscription_cancelled', {
+          userId,
+          subscriptionId: id,
+        })
+      }
+    } catch {
+      this.logger.error('account_delete.subscription_cancel_failed', {
+        userId,
+        subscriptionId: subscriptionId ?? null,
+      })
+      throw new AccountSubscriptionCancelError()
+    }
   }
 
   private requireSession(session: AccountSession | null): AccountSession {

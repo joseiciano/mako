@@ -16,6 +16,7 @@ export type { AccountRepositoryDataSource } from './account-repository'
 export {
   AccountForbiddenError,
   AccountNotFoundError,
+  AccountSubscriptionCancelError,
   AccountUnauthorizedError,
   AccountValidationError,
   addCompanyResponseSchema,
@@ -33,6 +34,7 @@ export {
   type AccountProfileRecord,
   type AccountServiceLogger,
   type AccountSession,
+  type AccountSubscriptionCanceller,
   type AddCompanyResponse,
   type CompanyRequest,
   type DeleteAccountResponse,
