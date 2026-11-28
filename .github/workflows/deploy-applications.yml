@@ -194,7 +194,11 @@ jobs:
           else
             echo "Stripe secrets are optional in staging; payment routes remain disabled when absent."
           fi
-          test -n "$FRONTEND_ORIGIN" || (echo "Missing FRONTEND_ORIGIN" && exit 1)
+          if [[ "$DEPLOYMENT_ENVIRONMENT" == "production" ]]; then
+            test -n "$FRONTEND_ORIGIN" || (echo "Missing FRONTEND_ORIGIN" && exit 1)
+          elif [[ -z "$FRONTEND_ORIGIN" ]]; then
+            echo "FRONTEND_ORIGIN is optional in staging; the committed Wrangler value stays and checkout return URLs point at it."
+          fi
 
       - name: Run backend cf-typegen and typecheck against committed Wrangler config
         working-directory: apps/backend-rest
@@ -208,6 +212,7 @@ jobs:
           HYPERDRIVE_ID: ${{ secrets.HYPERDRIVE_ID }}
           EMAIL_SENDING_DOMAIN: ${{ vars.EMAIL_SENDING_DOMAIN }}
           FRONTEND_ORIGIN: ${{ vars.FRONTEND_ORIGIN }}
+          DEPLOYMENT_ENVIRONMENT: ${{ inputs.environment }}
         run: |
           node -e "
             const fs = require('node:fs');
@@ -220,7 +225,26 @@ jobs:
             if (!domain) {
               throw new Error('Missing EMAIL_SENDING_DOMAIN environment variable');
             }
-            const frontendOrigin = new URL(process.env.FRONTEND_ORIGIN || '').origin;
+            const isProduction = process.env.DEPLOYMENT_ENVIRONMENT === 'production';
+            const rawFrontendOrigin = (process.env.FRONTEND_ORIGIN || '').trim();
+            let frontendOrigin = null;
+            if (rawFrontendOrigin) {
+              let parsedOrigin;
+              try {
+                parsedOrigin = new URL(rawFrontendOrigin);
+              } catch (error) {
+                throw new Error('FRONTEND_ORIGIN is not a valid URL: ' + rawFrontendOrigin);
+              }
+              const schemeAllowed = parsedOrigin.protocol === 'https:' || (!isProduction && parsedOrigin.protocol === 'http:');
+              if (!schemeAllowed || parsedOrigin.origin === 'null') {
+                throw new Error('FRONTEND_ORIGIN must be an https origin (http is allowed outside production), got: ' + rawFrontendOrigin);
+              }
+              frontendOrigin = parsedOrigin.origin;
+            } else if (isProduction) {
+              throw new Error('Missing FRONTEND_ORIGIN environment variable');
+            } else {
+              console.log('FRONTEND_ORIGIN not set; keeping the committed wrangler.jsonc value.');
+            }
             const sender = 'noreply@' + domain;
             const senderPlaceholder = 'noreply@example.invalid';
             const hyperdrivePlaceholder = '__HYPERDRIVE_ID__';
@@ -232,12 +256,15 @@ jobs:
             if (senderPlaceholderCount !== 2) {
               throw new Error('Expected exactly 2 ' + senderPlaceholder + ' occurrences in wrangler.jsonc, found ' + senderPlaceholderCount);
             }
-            const originPattern = /(\"FRONTEND_ORIGIN\"\\s*:\\s*)\"[^\"]*\"/g;
-            if ([...current.matchAll(originPattern)].length !== 1) {
-              throw new Error('Expected exactly one committed FRONTEND_ORIGIN value in wrangler.jsonc');
+            let rendered = current;
+            if (frontendOrigin !== null) {
+              const originPattern = /(\"FRONTEND_ORIGIN\"\\s*:\\s*)\"[^\"]*\"/g;
+              if ([...current.matchAll(originPattern)].length !== 1) {
+                throw new Error('Expected exactly one committed FRONTEND_ORIGIN value in wrangler.jsonc');
+              }
+              rendered = rendered.replace(originPattern, (_, prefix) => prefix + JSON.stringify(frontendOrigin));
             }
-            const rendered = current
-              .replace(originPattern, (_, prefix) => prefix + JSON.stringify(frontendOrigin))
+            rendered = rendered
               .replaceAll(hyperdrivePlaceholder, hyperdriveId)
               .replaceAll(senderPlaceholder, sender);
             const renderedSenderCount = rendered.split(sender).length - 1;
