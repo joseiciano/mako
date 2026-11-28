@@ -135,11 +135,8 @@ const EXPIRED_MESSAGE = 'This checkout session expired. Try again to start a new
 
 // Stripe has no dedicated confirm error code for an expired session, so read
 // the session status it reports, with the error text as a fallback.
-function isSessionExpired(
-  checkout: { getSession: () => { status: { type: string } } },
-  errorMessage: string,
-): boolean {
-  return checkout.getSession().status.type === 'expired' || /expired/i.test(errorMessage)
+function isSessionExpired(checkout: { status: { type: string } }, errorMessage: string): boolean {
+  return checkout.status.type === 'expired' || /expired/i.test(errorMessage)
 }
 
 function EmbeddedForm(props: { dispatch: (event: CheckoutEvent) => void }) {

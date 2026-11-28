@@ -46,7 +46,12 @@ vi.mock('@stripe/react-stripe-js/checkout', function mockCheckout() {
     useCheckoutForm: function useCheckoutFormMock() {
       return {
         type: 'success',
-        checkout: { confirm: mocks.confirm, getSession: () => ({ status: mocks.sessionStatus() }) },
+        checkout: {
+          confirm: mocks.confirm,
+          get status() {
+            return mocks.sessionStatus()
+          },
+        },
       }
     },
   }
