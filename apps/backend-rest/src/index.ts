@@ -537,7 +537,7 @@ export function createApp(): Hono<{ Bindings: WorkerBindings }> {
         queryExecutor,
       )
       return new PaymentService(stripe, creditService, CREDIT_PACKAGES, consolePaymentLogger, {
-        trustEventLineItems: Boolean(context.bindings.STRIPE_API_BASE_URL?.trim()),
+        trustEventLineItems: Boolean(context.bindings?.STRIPE_API_BASE_URL?.trim()),
       })
     },
     createCheckoutService: function createCheckoutService(context) {
