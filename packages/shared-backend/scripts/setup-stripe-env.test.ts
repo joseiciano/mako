@@ -211,7 +211,7 @@ describe('runSetup', function runSetupSuite() {
     expect(statSync(path).mode & 0o777).toBe(0o600)
     expect(syncCalls).toEqual([{ stripe, frontendOrigin: 'https://staging.example.test' }])
     expect(summary.account.id).toBe('acct_123')
-    expect(log.join('\n')).toContain('make envs-staging')
+    expect(log.join('\n')).toContain('doppler secrets upload --config stg')
   })
 
   it('reuses an existing endpoint, updates its events, and keeps the stored secret', async function reuseFlow() {

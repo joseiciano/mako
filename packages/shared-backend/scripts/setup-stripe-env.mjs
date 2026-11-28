@@ -3,7 +3,8 @@
 //   2. creates or updates the webhook endpoint at <BETTER_AUTH_URL>/api/payments/webhook;
 //   3. writes STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET and VITE_STRIPE_PUBLISHABLE_KEY;
 //   4. syncs the catalog and portal configuration.
-// It does not upload anything to GitHub: run `make envs-<env> <envfile>` afterwards.
+// It does not upload anything: load the values into the environment's Doppler config afterwards
+// (`doppler secrets upload --config <stg|prd> <envfile>`). Doppler syncs them to GitHub.
 //
 // Usage: node packages/shared-backend/scripts/setup-stripe-env.mjs <staging|production> <path/to/.env file> [--live] [--yes]
 // Needs Node >= 22.18 (imports TypeScript sources by type stripping).
@@ -97,8 +98,8 @@ export async function runSetup({ environment, envFile, live, yes }, deps) {
     log('  STRIPE_WEBHOOK_SECRET was not written. Add it by hand, or run this script again and approve the endpoint delete.')
   }
   log('')
-  log('Next, upload the values to GitHub:')
-  log(`  make envs-${environment} ${envFile}`)
+  log('Next, load the values into Doppler (it syncs them to GitHub):')
+  log(`  doppler secrets upload --config ${environment === 'production' ? 'prd' : 'stg'} ${envFile}`)
   return { account, webhook, keysWritten, catalogChanges }
 }
 

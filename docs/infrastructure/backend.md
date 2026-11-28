@@ -126,7 +126,7 @@ STRIPE_SECRET_KEY=sk_live_... FRONTEND_ORIGIN=https://<frontend origin> node pac
 
 **Webhook endpoint**: production is `https://api.makocode.app/api/payments/webhook`. For local testing, use the Stripe CLI to forward events (see `docs/system/local-testing.md`).
 
-**Webhook events**: subscribe the endpoint to these events:
+**Webhook events**: the endpoint subscribes to the events in `STRIPE_WEBHOOK_EVENTS` (`packages/shared-backend/src/payment/webhook-events.ts`). A test fails if the dispatcher and that list differ. The setup script reads the list, so add a new event there. The table explains each event:
 
 | Event | Use |
 |---|---|
@@ -158,12 +158,42 @@ STRIPE_SECRET_KEY=sk_live_... FRONTEND_ORIGIN=https://<frontend origin> node pac
 | `subscription.duplicate_live` | error | A user completed two subscriptions. Resolve the duplicate by hand. |
 | `portal.configuration_missing` | error | The portal configuration does not exist. Run the sync script. |
 
+**Stripe setup script**: `setup-stripe-env.mjs` sets up Stripe for one environment. It needs `BETTER_AUTH_URL` and `FRONTEND_ORIGIN` in the env file. Production needs https for both.
+
+The script does these steps:
+
+1. Asks for the secret key and the publishable key. It does not echo them. It offers to keep keys already in the env file.
+2. Checks the key mode. Staging needs test keys. Production needs live keys and the `--live` flag.
+3. Calls `GET /v1/account`, prints the account id and name, and asks you to confirm.
+4. Finds the webhook endpoint at `<BETTER_AUTH_URL>/api/payments/webhook`. It creates the endpoint with `STRIPE_WEBHOOK_EVENTS` if none exists, or updates the events if they differ.
+5. Writes `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` and `VITE_STRIPE_PUBLISHABLE_KEY` into the env file. Other lines stay as they are. The script refuses a file that git does not ignore.
+6. Runs the catalog sync with the same key and `FRONTEND_ORIGIN`.
+
+Stripe shows a signing secret only when it creates the endpoint. If the endpoint exists and the env file has no `whsec_` value, the script asks before it deletes and recreates the endpoint. `--yes` does not cover this question.
+
+Run it from the repo root, then load the values into the environment's Doppler config:
+
+```bash
+make stripe-staging ENV_FILE=./.env.staging
+doppler secrets upload --config stg ./.env.staging
+
+make stripe-production ENV_FILE=./.env.production STRIPE_ARGS="--live"
+doppler secrets upload --config prd ./.env.production
+```
+
+Doppler syncs the values to the GitHub Environment, so the script prints the upload command and does not run it. `STRIPE_ARGS` accepts `--live` and `--yes`. `scripts/stripe-setup.sh` runs the same script without `make`.
+
+You still do these steps by hand:
+
+- Copy the secret key and the publishable key from the Stripe Dashboard (Developers, API keys).
+- Do the Dashboard checklist items below that have no API: payment methods, the head office address and Stripe Tax, Smart Retries, customer emails, automatic card updates, and the cancel-after-retries setting.
+
 **Stripe Dashboard setup**: do this once per Stripe account (test and live).
 
 - [ ] Enable Link and dynamic payment methods (Settings, Payment methods).
 - [ ] Set the head office address (Settings, Tax) and turn on Stripe Tax threshold monitoring. Mako does not collect tax.
-- [ ] Add the webhook endpoint with the URL above and subscribe it to every event in the table: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `payment_intent.succeeded`, `payment_intent.payment_failed`, `invoice.paid`, `invoice.payment_failed`, all `customer.subscription.*` events, and `subscription_schedule.created`, `subscription_schedule.updated`, `subscription_schedule.released` and `subscription_schedule.canceled`. Copy its signing secret into `STRIPE_WEBHOOK_SECRET`.
-- [ ] Run the catalog sync for the environment, with `FRONTEND_ORIGIN` set (see Catalog sync). It also creates the portal configuration.
+- [ ] Add the webhook endpoint with the URL above, subscribed to `STRIPE_WEBHOOK_EVENTS`, and copy its signing secret into `STRIPE_WEBHOOK_SECRET`. The setup script does this.
+- [ ] Run the catalog sync for the environment, with `FRONTEND_ORIGIN` set (see Catalog sync). It also creates the portal configuration. The setup script does this.
 - [ ] Turn on Smart Retries (Settings, Billing, Subscriptions and emails).
 - [ ] Turn on customer emails for failed payments and for expiring cards.
 - [ ] Turn on automatic card updates.
