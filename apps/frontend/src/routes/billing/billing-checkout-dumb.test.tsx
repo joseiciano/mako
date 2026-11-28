@@ -1,189 +1,127 @@
 import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { BillingCheckoutDumb } from './billing-checkout-dumb'
 
 const baseProps = {
   packageName: '5 Credits',
   packageAmountLabel: '$25.00',
-  isConfirmDisabled: true,
-  isConfirming: false,
   onCancel: vi.fn(),
-  onConfirm: vi.fn(),
-  onRefreshBalance: vi.fn(async () => {}),
   onRetry: vi.fn(),
-  renderPaymentElement: () => <div data-testid="payment-element">Payment Element</div>,
+  onRefreshBalance: vi.fn(),
+  renderForm: () => <div data-testid="checkout-form">Checkout form</div>,
 }
 
 describe('billing-checkout-dumb presentation', function billingCheckoutDumbSuite() {
-  it('renders setup error when Stripe is unconfigured', function run() {
-    render(
-      <BillingCheckoutDumb
-        {...baseProps}
-        status="setup-error"
-        message="Checkout unavailable"
-      />,
-    )
-
-    expect(screen.getByRole('alert')).toHaveTextContent('Checkout unavailable')
+  it('renders nothing for idle without a notice', function run() {
+    const { container } = render(<BillingCheckoutDumb status="idle" />)
+    expect(container).toBeEmptyDOMElement()
   })
 
-  it('shows Cancel purchase and invokes onCancel on setup error', function run() {
-    const onCancel = vi.fn()
-
+  it('renders an idle notice as a status message', function run() {
     render(
-      <BillingCheckoutDumb
-        {...baseProps}
-        status="setup-error"
-        onCancel={onCancel}
-      />,
+      <BillingCheckoutDumb status="idle" message="Your earlier checkout was not completed." />,
     )
+    expect(screen.getByRole('status')).toHaveTextContent(/earlier checkout was not completed/i)
+  })
 
-    screen.getByRole('button', { name: /cancel purchase/i }).click()
+  it('renders the setup error as an alert with a cancel control', async function run() {
+    const onCancel = vi.fn()
+    render(
+      <BillingCheckoutDumb status="setup-error" message="Checkout unavailable" onCancel={onCancel} />,
+    )
+    expect(screen.getByRole('alert')).toHaveTextContent('Checkout unavailable')
+    await userEvent.click(screen.getByRole('button', { name: /cancel purchase/i }))
     expect(onCancel).toHaveBeenCalledTimes(1)
   })
 
-  it('renders loading state during checkout initialization', function run() {
-    render(<BillingCheckoutDumb {...baseProps} status="initializing" />)
-
+  it('shows a busy loading-session state with the package summary', function run() {
+    render(<BillingCheckoutDumb {...baseProps} status="loading-session" />)
     expect(screen.getByRole('status')).toHaveTextContent(/preparing secure checkout/i)
-  })
-
-  it('shows confirming state and displays selected package summary', function run() {
-    render(<BillingCheckoutDumb {...baseProps} status="confirming" isConfirming={true} />)
-
-    expect(screen.getByText(/confirming your payment/i)).toBeInTheDocument()
     expect(screen.getByText('5 Credits')).toBeInTheDocument()
     expect(screen.getByText('$25.00')).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: /complete your purchase/i })).toHaveAttribute(
+      'aria-busy',
+      'true',
+    )
   })
 
-  it('renders the Payment Element and confirm button in ready state', function run() {
+  it('renders only the form in ready state, with no status or alert', function run() {
     render(<BillingCheckoutDumb {...baseProps} status="ready" />)
-
-    expect(screen.getByTestId('payment-element')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /confirm & pay/i })).toBeInTheDocument()
+    expect(screen.getByTestId('checkout-form')).toBeInTheDocument()
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
-  it('keeps the same Payment Element DOM node mounted across ready -> failed -> ready', function run() {
-    const { container, rerender } = render(
-      <BillingCheckoutDumb {...baseProps} status="ready" />,
-    )
-
-    const readyNode = container.querySelector('[data-testid="payment-element"]')
-    expect(readyNode).not.toBeNull()
-
-    // Transition into the failed state. The Payment Element must stay mounted
-    // (real Stripe only fires onReady once on mount), so the SAME DOM node must
-    // still be present — not unmounted and remounted.
-    rerender(<BillingCheckoutDumb {...baseProps} status="failed" />)
-    expect(container.querySelector('[data-testid="payment-element"]')).toBe(readyNode)
-
-    // Retry returns to ready. The confirm button reappears and the element node
-    // is unchanged, proving the confirm flow does not rely on a remount to work.
-    rerender(<BillingCheckoutDumb {...baseProps} status="ready" />)
-    expect(container.querySelector('[data-testid="payment-element"]')).toBe(readyNode)
-    expect(screen.getByRole('button', { name: /confirm & pay/i })).toBeInTheDocument()
+  it('keeps the form mounted while confirming, announces it and disables cancel', function run() {
+    render(<BillingCheckoutDumb {...baseProps} status="confirming" />)
+    expect(screen.getByTestId('checkout-form')).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent(/confirming your payment/i)
+    expect(screen.getByRole('button', { name: /cancel purchase/i })).toBeDisabled()
   })
 
-  it('disables confirm button until checkout is ready', function run() {
+  it('shows the failure message with a retry that keeps the form visible', async function run() {
+    const onRetry = vi.fn()
     render(
-      <BillingCheckoutDumb
-        {...baseProps}
-        status="ready"
-        isConfirmDisabled={true}
-      />,
+      <BillingCheckoutDumb {...baseProps} status="failed" message="Your card was declined." onRetry={onRetry} />,
     )
-
-    expect(screen.getByRole('button', { name: /confirm & pay/i })).toBeDisabled()
+    expect(screen.getByRole('alert')).toHaveTextContent('Your card was declined.')
+    expect(screen.getByTestId('checkout-form')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /try again/i }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
   })
 
-  it('renders pending fulfillment with manual refresh affordance', function run() {
-    const onRefreshBalance = vi.fn(async () => {})
+  it('falls back to a generic failure message', function run() {
+    render(<BillingCheckoutDumb {...baseProps} status="failed" />)
+    expect(screen.getByRole('alert')).toHaveTextContent(/couldn't process your payment/i)
+  })
 
+  it('shows the expired state with a start-over action and no form', async function run() {
+    const onRetry = vi.fn()
+    render(<BillingCheckoutDumb {...baseProps} status="expired" onRetry={onRetry} />)
+    expect(screen.getByRole('alert')).toHaveTextContent(/expired/i)
+    expect(screen.queryByTestId('checkout-form')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /start over/i }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows payment received while polling and unmounts the form', function run() {
+    render(<BillingCheckoutDumb {...baseProps} status="pending-fulfillment" fulfillment="polling" />)
+    expect(screen.getByRole('status')).toHaveTextContent(/payment received, credits on the way/i)
+    expect(screen.queryByTestId('checkout-form')).not.toBeInTheDocument()
+  })
+
+  it('shows the new balance once fulfillment lands', function run() {
+    render(
+      <BillingCheckoutDumb {...baseProps} status="pending-fulfillment" fulfillment="updated" credits={15} />,
+    )
+    expect(screen.getByRole('status')).toHaveTextContent(/your balance is 15 credits/i)
+  })
+
+  it('shows the refresh-later message after the polling timeout', async function run() {
+    const onRefreshBalance = vi.fn()
     render(
       <BillingCheckoutDumb
         {...baseProps}
         status="pending-fulfillment"
+        fulfillment="timed-out"
         onRefreshBalance={onRefreshBalance}
       />,
     )
-
-    expect(screen.getByRole('status')).toHaveTextContent(/credits are being applied/i)
-    const refreshButton = screen.getByRole('button', { name: /check balance now/i })
-    expect(refreshButton).toBeInTheDocument()
-    refreshButton.click()
-    expect(onRefreshBalance).toHaveBeenCalled()
+    expect(screen.getByRole('status')).toHaveTextContent(/credits are on the way; refresh later/i)
+    await userEvent.click(screen.getByRole('button', { name: /check balance now/i }))
+    expect(onRefreshBalance).toHaveBeenCalledTimes(1)
   })
 
-  it('renders failure state with retry and cancellation affordances', function run() {
-    const onRetry = vi.fn()
-    const onCancel = vi.fn()
-
-    render(
-      <BillingCheckoutDumb
-        {...baseProps}
-        status="failed"
-        onRetry={onRetry}
-        onCancel={onCancel}
-      />,
-    )
-
-    expect(screen.getByRole('alert')).toHaveTextContent(/couldn't process your payment/i)
-    const retryButton = screen.getByRole('button', { name: /try again/i })
-    retryButton.click()
-    expect(onRetry).toHaveBeenCalled()
-
-    screen.getByRole('button', { name: /cancel purchase/i }).click()
-    expect(onCancel).toHaveBeenCalled()
-  })
-
-  it('renders canceled failure without retry but with cancellation', function run() {
-    const onRetry = vi.fn()
-    const onCancel = vi.fn()
-
-    render(
-      <BillingCheckoutDumb
-        {...baseProps}
-        status="canceled"
-        onRetry={onRetry}
-        onCancel={onCancel}
-      />,
-    )
-
-    expect(screen.getByRole('alert')).toHaveTextContent(/couldn't process your payment/i)
-    // Canceled intents cannot be reconfirmed — no retry affordance.
-    expect(screen.queryByRole('button', { name: /try again/i })).not.toBeInTheDocument()
-    // User can still cancel to pick another package.
-    screen.getByRole('button', { name: /cancel purchase/i }).click()
-    expect(onCancel).toHaveBeenCalledTimes(1)
-  })
-
-  it('focuses the status region when transitioning into failed status', function run() {
-    const { rerender } = render(<BillingCheckoutDumb {...baseProps} status="ready" />)
-
-    rerender(<BillingCheckoutDumb {...baseProps} status="failed" />)
-
+  it('moves focus to the status region when entering a terminal status', function run() {
+    const { rerender } = render(<BillingCheckoutDumb {...baseProps} status="confirming" />)
+    rerender(<BillingCheckoutDumb {...baseProps} status="pending-fulfillment" fulfillment="polling" />)
     expect(screen.getByTestId('checkout-status-region')).toHaveFocus()
   })
 
-  it('focuses the status region when transitioning into pending fulfillment', function run() {
-    const { rerender } = render(<BillingCheckoutDumb {...baseProps} status="ready" />)
-
-    rerender(<BillingCheckoutDumb {...baseProps} status="pending-fulfillment" />)
-
-    expect(screen.getByTestId('checkout-status-region')).toHaveFocus()
-  })
-
-  it('does not move focus when initially rendered in a target status', function run() {
-    render(<BillingCheckoutDumb {...baseProps} status="failed" />)
-
-    expect(screen.getByTestId('checkout-status-region')).not.toHaveFocus()
-  })
-
-  it('does not move focus for a non-target status transition', function run() {
-    const { rerender } = render(<BillingCheckoutDumb {...baseProps} status="initializing" />)
-
-    rerender(<BillingCheckoutDumb {...baseProps} status="ready" />)
-
-    expect(screen.queryByTestId('checkout-status-region')).not.toBeInTheDocument()
+  it('offers Done instead of Cancel once the payment is received', function run() {
+    render(<BillingCheckoutDumb {...baseProps} status="pending-fulfillment" fulfillment="polling" />)
+    expect(screen.getByRole('button', { name: /^done$/i })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /cancel purchase/i })).not.toBeInTheDocument()
   })
 })

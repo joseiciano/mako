@@ -21,10 +21,8 @@ export type BillingDumbProps = {
   onRetryPackages?: () => void
   selectedPackageId?: string
   onSelectPackage?: (packageId: string) => void
-  isPurchasing?: boolean
-  purchaseError?: string
   onPurchase?: () => void
-  /** Renders the Stripe checkout once a payment intent is available. */
+  /** Renders the embedded checkout once a purchase is started. */
   renderCheckout?: () => ReactNode
   transactions?: CreditTransaction[]
   transactionsTotal?: number
@@ -219,18 +217,12 @@ function renderPackageContent(props: BillingDumbProps) {
         <div className="flex flex-col gap-2">
           <button
             className="inline-flex w-fit items-center justify-center rounded-md border border-emerald-500 bg-emerald-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
-            disabled={!props.selectedPackageId || props.isPurchasing}
+            disabled={!props.selectedPackageId}
             onClick={props.onPurchase}
             type="button"
           >
-            {props.isPurchasing ? 'Starting purchase...' : 'Start purchase'}
+            Start purchase
           </button>
-
-          {props.purchaseError && (
-            <p className="text-sm text-red-300" role="alert">
-              {props.purchaseError}
-            </p>
-          )}
         </div>
       )}
     </div>
