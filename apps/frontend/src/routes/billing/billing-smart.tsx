@@ -4,6 +4,7 @@ import { useAccount } from '#/hooks/use-account'
 import {
   useCreatePortalSession,
   useCreditPackages,
+  usePlans,
   useSubscription,
 } from '#/hooks/use-payments'
 import { useTransactionHistory } from '#/hooks/use-transaction-history'
@@ -11,6 +12,7 @@ import { formatCentsToUsd } from '#/lib/format-currency'
 import { BillingCheckoutReturn } from './billing-checkout-return-smart'
 import { BillingCheckout } from './billing-checkout-smart'
 import { BillingDumb } from './billing-dumb'
+import { BillingPlansDumb } from './billing-plans-dumb'
 import { describePortalError, PORTAL_GENERIC_ERROR } from './billing-portal-error'
 
 export type BillingSmartProps = {
@@ -20,14 +22,19 @@ export type BillingSmartProps = {
   onReturnHandled?: () => void
 }
 
+type ActiveCheckout = { kind: 'pack' } | { kind: 'plan'; lookupKey: string }
+
 export function BillingSmart(props: BillingSmartProps) {
   const accountQuery = useAccount()
   const packagesQuery = useCreditPackages()
   const transactionsQuery = useTransactionHistory()
   const subscriptionQuery = useSubscription()
+  const plansQuery = usePlans()
   const portalSession = useCreatePortalSession()
   const [selectedPackageId, setSelectedPackageId] = useState<string>()
-  const [isCheckoutOpen, setIsCheckoutOpen] = useState(false)
+  // One checkout at a time: a pack or a plan, never both.
+  const [activeCheckout, setActiveCheckout] = useState<ActiveCheckout>()
+  const [subscriptionExists, setSubscriptionExists] = useState(false)
   // Kept in state so the return view survives the parameter being removed.
   const [returnSessionId, setReturnSessionId] = useState(props.returnSessionId)
   const [portalUrlRejected, setPortalUrlRejected] = useState(false)
@@ -92,8 +99,19 @@ export function BillingSmart(props: BillingSmartProps) {
   function handlePurchase() {
     if (selectedPackageId) {
       setReturnSessionId(undefined)
-      setIsCheckoutOpen(true)
+      setActiveCheckout({ kind: 'pack' })
     }
+  }
+
+  function handleSubscribe(lookupKey: string) {
+    setReturnSessionId(undefined)
+    setSubscriptionExists(false)
+    setActiveCheckout({ kind: 'plan', lookupKey })
+  }
+
+  function handleSubscriptionExists() {
+    setActiveCheckout(undefined)
+    setSubscriptionExists(true)
   }
 
   const selectedPackage = packagesQuery.data?.packages.find(
@@ -103,8 +121,19 @@ export function BillingSmart(props: BillingSmartProps) {
   )
 
   function handleCheckoutCancel() {
-    setIsCheckoutOpen(false)
+    setActiveCheckout(undefined)
   }
+
+  const manageSubscriptionError =
+    describePortalError(portalSession.error) ??
+    (portalUrlRejected ? PORTAL_GENERIC_ERROR : undefined)
+  const plans = plansQuery.data?.plans
+  const selectedPlan =
+    activeCheckout?.kind === 'plan'
+      ? plans?.find(function findPlan(plan) {
+          return plan.lookup_key === activeCheckout.lookupKey
+        })
+      : undefined
 
   return (
     <BillingDumb
@@ -131,10 +160,27 @@ export function BillingSmart(props: BillingSmartProps) {
       }}
       onManageSubscription={handleManageSubscription}
       isManagingSubscription={portalSession.isPending}
-      manageSubscriptionError={
-        describePortalError(portalSession.error) ??
-        (portalUrlRejected ? PORTAL_GENERIC_ERROR : undefined)
-      }
+      manageSubscriptionError={manageSubscriptionError}
+      plans={plans}
+      renderPlans={function renderPlans() {
+        return (
+          <BillingPlansDumb
+            plans={plans}
+            plansLoading={plansQuery.isPending}
+            plansError={plansQuery.isError ? plansQuery.error.message : undefined}
+            isRetryingPlans={plansQuery.isFetching}
+            onRetryPlans={function retryPlans() {
+              void plansQuery.refetch()
+            }}
+            onSubscribe={handleSubscribe}
+            subscribeDisabled={activeCheckout !== undefined}
+            subscriptionExists={subscriptionExists}
+            onManageSubscription={handleManageSubscription}
+            isManagingSubscription={portalSession.isPending}
+            manageSubscriptionError={manageSubscriptionError}
+          />
+        )
+      }}
       transactions={transactionsQuery.data?.transactions}
       transactionsTotal={transactionsQuery.data?.total}
       transactionsLoading={transactionsQuery.isPending}
@@ -158,10 +204,11 @@ export function BillingSmart(props: BillingSmartProps) {
           : undefined
       }
       renderCheckout={
-        isCheckoutOpen && selectedPackage
+        activeCheckout?.kind === 'pack' && selectedPackage
           ? function renderCheckout() {
               return (
                 <BillingCheckout
+                  kind="pack"
                   lookupKey={selectedPackage.package_id}
                   packageName={selectedPackage.display_name}
                   packageAmountLabel={formatCentsToUsd(selectedPackage.amount_cents)}
@@ -169,7 +216,20 @@ export function BillingSmart(props: BillingSmartProps) {
                 />
               )
             }
-          : undefined
+          : selectedPlan
+            ? function renderPlanCheckout() {
+                return (
+                  <BillingCheckout
+                    kind="plan"
+                    lookupKey={selectedPlan.lookup_key}
+                    packageName={selectedPlan.display_name}
+                    packageAmountLabel={`${formatCentsToUsd(selectedPlan.amount_cents)} per month`}
+                    onCancel={handleCheckoutCancel}
+                    onSubscriptionExists={handleSubscriptionExists}
+                  />
+                )
+              }
+            : undefined
       }
     />
   )

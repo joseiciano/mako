@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { ApiError } from '#/lib/http-transport'
 import { renderToString } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -8,6 +8,7 @@ const {
   useAccountMock,
   useCreditPackagesMock,
   useSubscriptionMock,
+  usePlansMock,
   useCreatePortalSessionMock,
   useTransactionHistoryMock,
   BillingCheckoutMock,
@@ -17,6 +18,16 @@ const {
     useAccountMock: vi.fn(),
     useCreditPackagesMock: vi.fn(),
     useSubscriptionMock: vi.fn(),
+    usePlansMock: vi.fn(function defaultPlans() {
+      return {
+        data: { plans: [] as unknown[] } as { plans: unknown[] } | undefined,
+        isPending: false,
+        isError: false,
+        error: null,
+        refetch: vi.fn(),
+        isFetching: false,
+      }
+    }),
     useCreatePortalSessionMock: vi.fn(),
     useTransactionHistoryMock: vi.fn(),
     BillingCheckoutMock: vi.fn(),
@@ -34,6 +45,7 @@ vi.mock('#/hooks/use-payments', function mockUsePaymentsModule() {
   return {
     useCreditPackages: useCreditPackagesMock,
     useSubscription: useSubscriptionMock,
+    usePlans: usePlansMock,
     useCreatePortalSession: useCreatePortalSessionMock,
   }
 })
@@ -428,6 +440,202 @@ describe('billing-smart query state orchestration', function billingSmartSuite()
   })
 })
 
+describe('billing-smart plans and subscribe flow', function billingSmartPlansSuite() {
+  const mutate = vi.fn()
+
+  beforeEach(function setUp() {
+    mutate.mockReset()
+    useAccountMock.mockReset()
+    useCreditPackagesMock.mockReset()
+    useTransactionHistoryMock.mockReset()
+    useSubscriptionMock.mockReset()
+    useCreatePortalSessionMock.mockReset()
+    BillingCheckoutMock.mockReset().mockImplementation(function MockCheckout(props) {
+      return (
+        <div data-testid="billing-checkout-mock">
+          <span>
+            Checkout {props.kind} {props.lookupKey} {props.packageName} {props.packageAmountLabel}
+          </span>
+          <button type="button" onClick={props.onSubscriptionExists}>
+            Simulate 409
+          </button>
+          <button type="button" onClick={props.onCancel}>
+            Cancel purchase
+          </button>
+        </div>
+      )
+    })
+    mockAccountQuery({ data: createAccountFixture() })
+    mockPackageQuery({ data: { packages: packagesFixture() } })
+    mockTransactionHistoryQuery({ data: { transactions: [], total: 0 } })
+    mockSubscriptionQuery({ data: { subscription: null } })
+    mockPlansQuery({ data: { plans: plansFixture() } })
+    mockPortalMutation({ mutate })
+  })
+
+  it('shows both plan cards with price per credit to a user without a subscription', function run() {
+    render(<BillingSmart />)
+
+    const practice = screen.getByRole('group', { name: 'Practice' })
+    expect(practice).toHaveTextContent('4 credits per month')
+    expect(practice).toHaveTextContent('$15.00 per month')
+    expect(practice).toHaveTextContent('$3.75 per credit')
+    expect(screen.getByRole('group', { name: 'Intensive' })).toHaveTextContent('$3.33 per credit')
+  })
+
+  it('shows no plan cards to a user with a live subscription', function run() {
+    mockSubscriptionQuery({ data: { subscription: subscriptionFixture() } })
+
+    render(<BillingSmart />)
+
+    expect(screen.queryByRole('group', { name: 'Practice' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Subscribe' })).not.toBeInTheDocument()
+  })
+
+  it('shows no plan cards while the subscription state is unknown', function run() {
+    mockSubscriptionQuery({ isPending: true })
+
+    render(<BillingSmart />)
+
+    expect(screen.queryByRole('button', { name: 'Subscribe' })).not.toBeInTheDocument()
+  })
+
+  it('opens the embedded checkout with the plan lookup key on Subscribe', function run() {
+    render(<BillingSmart />)
+
+    fireEvent.click(
+      within(screen.getByRole('group', { name: 'Intensive' })).getByRole('button', {
+        name: 'Subscribe',
+      }),
+    )
+
+    expect(screen.getByTestId('billing-checkout-mock')).toHaveTextContent(
+      'Checkout plan mako_plan_intensive_monthly Intensive $39.99 per month',
+    )
+  })
+
+  it('allows one checkout at a time: a plan checkout locks Subscribe and pack purchase', function run() {
+    render(<BillingSmart />)
+
+    fireEvent.click(
+      within(screen.getByRole('group', { name: 'Practice' })).getByRole('button', {
+        name: 'Subscribe',
+      }),
+    )
+
+    expect(screen.getAllByTestId('billing-checkout-mock')).toHaveLength(1)
+    for (const button of screen.getAllByRole('button', { name: 'Subscribe' })) {
+      expect(button).toBeDisabled()
+    }
+    expect(screen.queryByRole('button', { name: 'Start purchase' })).not.toBeInTheDocument()
+  })
+
+  it('allows one checkout at a time: a pack checkout locks Subscribe', function run() {
+    render(<BillingSmart />)
+
+    fireEvent.click(screen.getByRole('radio', { name: /select 5 credits/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Start purchase' }))
+
+    expect(screen.getAllByTestId('billing-checkout-mock')).toHaveLength(1)
+    expect(screen.getByTestId('billing-checkout-mock')).toHaveTextContent('Checkout pack credits_5')
+    for (const button of screen.getAllByRole('button', { name: 'Subscribe' })) {
+      expect(button).toBeDisabled()
+    }
+  })
+
+  it('re-enables Subscribe after the plan checkout is cancelled', function run() {
+    render(<BillingSmart />)
+
+    fireEvent.click(
+      within(screen.getByRole('group', { name: 'Practice' })).getByRole('button', {
+        name: 'Subscribe',
+      }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel purchase' }))
+
+    expect(screen.queryByTestId('billing-checkout-mock')).not.toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: 'Subscribe' })[0]).toBeEnabled()
+  })
+
+  it('shows "You already have a plan." with the Manage button when checkout reports a 409', function run() {
+    render(<BillingSmart />)
+
+    fireEvent.click(
+      within(screen.getByRole('group', { name: 'Practice' })).getByRole('button', {
+        name: 'Subscribe',
+      }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Simulate 409' }))
+
+    expect(screen.queryByTestId('billing-checkout-mock')).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('You already have a plan.')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Manage subscription' }))
+    expect(mutate).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens the portal from the 409 notice through the same https-guarded handler', function run() {
+    const assign = vi.fn()
+    vi.stubGlobal('location', { ...window.location, assign })
+    mutate.mockImplementation(function mutateImpl(_v: unknown, options?: { onSuccess?: (d: { url: string }) => void }) {
+      options?.onSuccess?.({ url: 'http://evil.example/portal' })
+    })
+    render(<BillingSmart />)
+
+    fireEvent.click(
+      within(screen.getByRole('group', { name: 'Practice' })).getByRole('button', {
+        name: 'Subscribe',
+      }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Simulate 409' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Manage subscription' }))
+
+    expect(assign).not.toHaveBeenCalled()
+    expect(screen.getByText(/could not open subscription management/)).toBeInTheDocument()
+    vi.unstubAllGlobals()
+  })
+
+  it('clears the 409 notice when the user starts another subscribe', function run() {
+    render(<BillingSmart />)
+
+    fireEvent.click(
+      within(screen.getByRole('group', { name: 'Practice' })).getByRole('button', {
+        name: 'Subscribe',
+      }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Simulate 409' }))
+    fireEvent.click(
+      within(screen.getByRole('group', { name: 'Practice' })).getByRole('button', {
+        name: 'Subscribe',
+      }),
+    )
+
+    expect(screen.queryByText('You already have a plan.')).not.toBeInTheDocument()
+  })
+
+  it('names a scheduled plan change from the plans data', function run() {
+    mockSubscriptionQuery({
+      data: {
+        subscription: subscriptionFixture({ scheduled_lookup_key: 'mako_plan_practice_monthly' }),
+      },
+    })
+
+    render(<BillingSmart />)
+
+    expect(screen.getByText('Changes to Practice on Dec 15, 2026')).toBeInTheDocument()
+  })
+
+  it('shows the plans error with a retry', function run() {
+    const refetch = vi.fn()
+    mockPlansQuery({ isError: true, error: new Error('Unable to load plans.'), refetch })
+
+    render(<BillingSmart />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry plans' }))
+    expect(refetch).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('billing-smart subscription wiring', function billingSmartSubscriptionSuite() {
   const assignMock = vi.fn()
 
@@ -583,6 +791,37 @@ describe('billing-smart subscription wiring', function billingSmartSubscriptionS
     expect(refetch).not.toHaveBeenCalled()
   })
 })
+
+function mockPlansQuery(overrides: Record<string, unknown>) {
+  usePlansMock.mockReturnValue({
+    data: undefined,
+    isPending: false,
+    isError: false,
+    error: null,
+    refetch: vi.fn(),
+    isFetching: false,
+    ...overrides,
+  })
+}
+
+function plansFixture() {
+  return [
+    {
+      lookup_key: 'mako_plan_practice_monthly',
+      display_name: 'Practice',
+      amount_cents: 1500,
+      credits_per_period: 4,
+      interval: 'month',
+    },
+    {
+      lookup_key: 'mako_plan_intensive_monthly',
+      display_name: 'Intensive',
+      amount_cents: 3999,
+      credits_per_period: 12,
+      interval: 'month',
+    },
+  ]
+}
 
 function mockSubscriptionQuery(overrides: Record<string, unknown>) {
   useSubscriptionMock.mockReturnValue({

@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import React from 'react'
+import { ApiError } from '#/lib/http-transport'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { BillingCheckout } from './billing-checkout-smart'
 
@@ -59,14 +60,20 @@ vi.mock('@stripe/react-stripe-js/checkout', function mockCheckout() {
 vi.mock('#/lib/stripe', function mockStripeLib() {
   return { getStripeLoader: mocks.getStripeLoader }
 })
-vi.mock('#/hooks/use-payments', function mockPayments() {
-  return { useCreateCheckoutSession: () => ({ mutate: mocks.mutate }) }
+vi.mock('#/hooks/use-payments', async function mockPayments(importOriginal) {
+  const actual = await importOriginal<typeof import('#/hooks/use-payments')>()
+  return {
+    isSubscriptionExistsError: actual.isSubscriptionExistsError,
+    useCreateCheckoutSession: () => ({ mutate: mocks.mutate }),
+  }
 })
 vi.mock('#/hooks/use-fulfillment-polling', function mockPolling() {
   return { useFulfillmentPolling: mocks.polling }
 })
 
-function renderCheckout(overrides: { onCancel?: () => void } = {}) {
+function renderCheckout(
+  overrides: Partial<React.ComponentProps<typeof BillingCheckout>> = {},
+) {
   const queryClient = new QueryClient()
   const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
   const onCancel = overrides.onCancel ?? vi.fn()
@@ -74,9 +81,11 @@ function renderCheckout(overrides: { onCancel?: () => void } = {}) {
     <React.StrictMode>
       <QueryClientProvider client={queryClient}>
         <BillingCheckout
+          kind="pack"
           lookupKey="credits_10"
           packageName="10 Credits"
           packageAmountLabel="$45.00"
+          {...overrides}
           onCancel={onCancel}
         />
       </QueryClientProvider>
@@ -319,5 +328,39 @@ describe('BillingCheckout status machine', function billingCheckoutSuite() {
     expect(keys).toContain(JSON.stringify(['account']))
     expect(keys).toContain(JSON.stringify(['account', 'transactions']))
     expect(onCancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('creates the session with the plan lookup key for a plan checkout', function run() {
+    renderCheckout({
+      kind: 'plan',
+      lookupKey: 'mako_plan_practice_monthly',
+      packageName: 'Practice',
+      packageAmountLabel: '$15.00 per month',
+    })
+    expect(mocks.mutate).toHaveBeenCalledTimes(1)
+    expect(mocks.mutate.mock.calls[0][0]).toEqual({ lookup_key: 'mako_plan_practice_monthly' })
+    expect(screen.getByText('Practice')).toBeInTheDocument()
+  })
+
+  it('reports a subscription_exists 409 to the parent instead of showing a failure', function run() {
+    const onSubscriptionExists = vi.fn()
+    renderCheckout({ kind: 'plan', lookupKey: 'mako_plan_practice_monthly', onSubscriptionExists })
+    const callbacks = mocks.mutate.mock.calls.at(-1)?.[1] as MutateCallbacks
+    act(function fail() {
+      callbacks.onError(new ApiError('subscription_exists', 409))
+    })
+    expect(onSubscriptionExists).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('still shows other session errors as a failure', function run() {
+    const onSubscriptionExists = vi.fn()
+    renderCheckout({ kind: 'plan', lookupKey: 'mako_plan_practice_monthly', onSubscriptionExists })
+    const callbacks = mocks.mutate.mock.calls.at(-1)?.[1] as MutateCallbacks
+    act(function fail() {
+      callbacks.onError(new ApiError('Unable to start your purchase.', 500))
+    })
+    expect(onSubscriptionExists).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert')).toHaveTextContent('Unable to start your purchase.')
   })
 })
