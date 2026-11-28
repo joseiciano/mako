@@ -37,6 +37,22 @@ export class StripeCustomerRepository {
     return { id: row.id, email: row.email, name: row.name, stripeCustomerId: row.stripe_customer_id }
   }
 
+  /** The live (not soft-deleted) user linked to a Stripe customer, or null. */
+  async findUserIdByStripeCustomerId(stripeCustomerId: string): Promise<string | null> {
+    const result = await this.executor.query<{ id: string }>({
+      text: `
+        SELECT id
+        FROM "user"
+        WHERE stripe_customer_id = $1
+          AND deleted_at IS NULL
+        LIMIT 1;
+      `,
+      values: [stripeCustomerId],
+    })
+
+    return result.rows[0]?.id ?? null
+  }
+
   /** Stores the id only while the column is still null; false means another writer stored one first. */
   async setIfUnset(userId: string, stripeCustomerId: string): Promise<boolean> {
     const result = await this.executor.query<{ stripe_customer_id: string }>({

@@ -48,4 +48,20 @@ describe('StripeCustomerRepository', function stripeCustomerRepositorySuite() {
 
     await expect(new StripeCustomerRepository(executor).setIfUnset('user-1', 'cus_2')).resolves.toBe(false)
   })
+  it('finds the live user who owns a Stripe customer id', async function testFindByCustomer() {
+    const { executor, queries } = createExecutor([{ id: 'user-1' }])
+
+    const userId = await new StripeCustomerRepository(executor).findUserIdByStripeCustomerId('cus_1')
+
+    expect(userId).toBe('user-1')
+    expect(queries[0]?.text).toContain('stripe_customer_id = $1')
+    expect(queries[0]?.text).toContain('deleted_at IS NULL')
+    expect(queries[0]?.values).toEqual(['cus_1'])
+  })
+
+  it('returns null when no live user owns the customer id', async function testFindByCustomerMissing() {
+    const { executor } = createExecutor([])
+
+    expect(await new StripeCustomerRepository(executor).findUserIdByStripeCustomerId('cus_x')).toBeNull()
+  })
 })
