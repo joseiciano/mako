@@ -21,7 +21,7 @@ function createMockStripeClient(overrides: {
             id: 'pi_test_123',
             amount_received: 2500,
             metadata: {
-              package_id: 'credits_5',
+              package_id: 'mako_credits_5',
               user_id: '11111111-1111-4111-8111-111111111111',
             },
           },
@@ -1226,9 +1226,9 @@ describe('payment routes', function () {
     const body = await response.json()
     expect(body).toEqual({
       packages: [
-        { package_id: 'credits_5', display_name: '5 Credits', amount_cents: 2500, credits_granted: 5 },
-        { package_id: 'credits_10', display_name: '10 Credits', amount_cents: 4500, credits_granted: 10 },
-        { package_id: 'credits_20', display_name: '20 Credits', amount_cents: 8000, credits_granted: 20 },
+        { package_id: 'mako_credits_5', display_name: '5 Credits', amount_cents: 2500, credits_granted: 5 },
+        { package_id: 'mako_credits_10', display_name: '10 Credits', amount_cents: 4500, credits_granted: 10 },
+        { package_id: 'mako_credits_20', display_name: '20 Credits', amount_cents: 8000, credits_granted: 20 },
       ],
     })
   })
@@ -1245,7 +1245,7 @@ describe('payment routes', function () {
     const mockStripe = createMockStripeClient()
     vi.spyOn(sharedBackend, 'createStripeClient').mockReturnValue(mockStripe)
     const app = createApp()
-    const response = await createPaymentIntent(app, { package_id: 'credits_5' })
+    const response = await createPaymentIntent(app, { package_id: 'mako_credits_5' })
     expect(response.status).toBe(200)
     const body = await response.json()
     expect(body).toEqual({ client_secret: 'pi_test_123_secret_abc' })
@@ -1253,7 +1253,7 @@ describe('payment routes', function () {
       amount: 2500,
       currency: 'usd',
       metadata: {
-        package_id: 'credits_5',
+        package_id: 'mako_credits_5',
         user_id: '11111111-1111-4111-8111-111111111111',
       },
     })
@@ -1261,10 +1261,10 @@ describe('payment routes', function () {
 
   it('passes the optional Stripe base URL to the client, and none when unset', async function () {
     const createClient = vi.spyOn(sharedBackend, 'createStripeClient').mockReturnValue(createMockStripeClient())
-    await createPaymentIntent(createApp(), { package_id: 'credits_5' })
+    await createPaymentIntent(createApp(), { package_id: 'mako_credits_5' })
     expect(createClient).toHaveBeenLastCalledWith(expect.any(String), undefined)
 
-    await createPaymentIntent(createApp(), { package_id: 'credits_5' }, {
+    await createPaymentIntent(createApp(), { package_id: 'mako_credits_5' }, {
       STRIPE_API_BASE_URL: 'http://stripe-mock:12111',
     })
     expect(createClient).toHaveBeenLastCalledWith(expect.any(String), 'http://stripe-mock:12111')
@@ -1291,7 +1291,7 @@ describe('payment routes', function () {
   it('rejects unauthenticated create-intent requests with 401', async function () {
     vi.spyOn(sharedBackend, 'createStripeClient').mockReturnValue(createMockStripeClient())
     const app = createApp()
-    const response = await createPaymentIntent(app, { package_id: 'credits_5' }, {
+    const response = await createPaymentIntent(app, { package_id: 'mako_credits_5' }, {
       HYPERDRIVE: { connectionString: 'postgres://hyperdrive.local/mako' },
     })
     expect(response.status).toBe(401)
@@ -1401,7 +1401,7 @@ describe('payment routes', function () {
             id: 'pi_test_123',
             amount_received: 4500,
             metadata: {
-              package_id: 'credits_10',
+              package_id: 'mako_credits_10',
               user_id: '11111111-1111-4111-8111-111111111111',
             },
           },
@@ -1412,7 +1412,7 @@ describe('payment routes', function () {
     const app = createApp()
 
     // 1. Create payment intent
-    const intentResponse = await createPaymentIntent(app, { package_id: 'credits_10' }, env)
+    const intentResponse = await createPaymentIntent(app, { package_id: 'mako_credits_10' }, env)
     expect(intentResponse.status).toBe(200)
     const intent = (await intentResponse.json()) as { client_secret: string }
     expect(intent.client_secret).toBe('pi_test_123_secret_abc')
@@ -1503,7 +1503,7 @@ function createPaymentIntent(
   return app.request('/api/payments/create-intent', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ package_id: payload.package_id ?? 'credits_5' }),
+    body: JSON.stringify({ package_id: payload.package_id ?? 'mako_credits_5' }),
   }, env)
 }
 
@@ -1787,9 +1787,8 @@ function createDatabaseBinding(accountState: {
             {
               id: statementValues[0],
               user_id: statementValues[1],
-              stripe_payment_intent_id: stripePaymentIntentId,
-              amount: statementValues[3],
-              credits_granted: statementValues[4],
+              amount: statementValues[5],
+              credits_granted: statementValues[6],
               status: 'succeeded',
               created_at: '2026-01-01T00:00:00.000Z',
             },
