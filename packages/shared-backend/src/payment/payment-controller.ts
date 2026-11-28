@@ -3,9 +3,11 @@ import {
   createCheckoutSessionRequestSchema,
   createCheckoutSessionResponseSchema,
   creditPackageListResponseSchema,
+  subscriptionPlanListResponseSchema,
 } from '@mako/shared'
 import type { Context, Hono } from 'hono'
 import { ZodError } from 'zod'
+import { listSubscriptionPlans } from './catalog'
 import type { CheckoutService } from './checkout-service'
 import type { PaymentService } from './payment-service'
 import {
@@ -46,6 +48,14 @@ export function registerPaymentController<Bindings extends ControllerBindings>(
     } catch (error) {
       return toPaymentErrorResponse(c, error)
     }
+  })
+
+  app.get('/api/payments/plans', async function getPlansHandler(c) {
+    const session = await options.resolveSession(c)
+    if (!session) {
+      return c.json({ error: 'Authentication is required.' }, 401)
+    }
+    return c.json(subscriptionPlanListResponseSchema.parse({ plans: listSubscriptionPlans() }), 200)
   })
 
   app.post('/api/payments/checkout-session', async function createCheckoutSessionHandler(c) {

@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import { describe, expect, it, vi } from 'vitest'
 import type { CheckoutService } from './checkout-service'
+import { listCreditPackages } from './credit-packages'
 import { registerPaymentController } from './payment-controller'
 import type { PaymentService } from './payment-service'
 import {
@@ -26,6 +27,17 @@ function setup(resolved: AccountSession | null = session) {
     getWebhookSecret: () => undefined,
   })
   return { app, createCheckoutSession, getCheckoutSessionStatus }
+}
+
+function setupWithPackages() {
+  const app = new Hono<{ Bindings: Record<string, unknown> }>()
+  registerPaymentController(app, {
+    createService: () => ({ listPackages: listCreditPackages }) as unknown as PaymentService,
+    createCheckoutService: () => ({}) as CheckoutService,
+    resolveSession: () => session,
+    getWebhookSecret: () => undefined,
+  })
+  return { app }
 }
 
 function post(app: Hono<{ Bindings: Record<string, unknown> }>, body: unknown) {
@@ -167,5 +179,37 @@ describe('POST /api/payments/webhook', function webhookRouteSuite() {
     const res = await send(setupWebhook(vi.fn().mockRejectedValue(new PaymentWebhookSignatureError())))
 
     expect(res.status).toBe(400)
+  })
+})
+
+describe('GET /api/payments/plans', function plansRouteSuite() {
+  it('returns both monthly plans for a signed-in user', async function testPlans() {
+    const { app } = setup()
+
+    const res = await app.request('/api/payments/plans')
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({
+      plans: [
+        { lookup_key: 'mako_plan_practice_monthly', display_name: 'Practice', amount_cents: 1500, credits_per_period: 4, interval: 'month' },
+        { lookup_key: 'mako_plan_intensive_monthly', display_name: 'Intensive', amount_cents: 3600, credits_per_period: 12, interval: 'month' },
+      ],
+    })
+  })
+
+  it('returns 401 without a session', async function testUnauthenticated() {
+    const { app } = setup(null)
+
+    expect((await app.request('/api/payments/plans')).status).toBe(401)
+  })
+
+  it('keeps /packages packs-only', async function testPackagesUnchanged() {
+    const { app } = setupWithPackages()
+
+    const res = await app.request('/api/payments/packages')
+    const body = await res.json() as { packages: { package_id: string }[] }
+
+    expect(res.status).toBe(200)
+    expect(body.packages.map(function id(p) { return p.package_id })).toEqual(['mako_credits_5', 'mako_credits_10', 'mako_credits_20'])
   })
 })
