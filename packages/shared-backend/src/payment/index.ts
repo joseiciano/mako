@@ -5,7 +5,7 @@ export { createStripeClient, type StripeClient } from './stripe-client'
 export { StripeCustomerService } from './stripe-customer-service'
 export { StripeCustomerRepository, type StripeCustomerUser } from './stripe-customer-repository'
 export { createPriceResolver, type PriceResolver } from './price-resolver'
-export { CATALOG, findCatalogItem, listCatalogItems, resolveLegacyPackageId, type CatalogItem, type CatalogItemKind } from './catalog'
+export { CATALOG, findCatalogItem, listCatalogItems, listSubscriptionPlans, resolveLegacyPackageId, type CatalogItem, type CatalogItemKind, type CreditPackItem, type SubscriptionPlanItem } from './catalog'
 export { CREDIT_PACKAGES, findCreditPackage, listCreditPackages } from './credit-packages'
 export {
   CatalogPriceMissingError,
