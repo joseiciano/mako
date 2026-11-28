@@ -7,7 +7,7 @@ export type BillingCheckoutDumbProps = {
   status: CheckoutStatus | 'setup-error'
   packageName?: string
   packageAmountLabel?: string
-  /** Failure text for `failed`, a notice for `idle`, or the `setup-error` text. */
+  /** Failure text for `failed`, loading text for `loading-session`, a notice for `idle`, or the `setup-error` text. */
   message?: string
   onCancel?: () => void
   /** `failed`: reveal the form again. `expired`: start a new purchase. */
@@ -162,7 +162,7 @@ function renderStatusBody(
           className="mt-4 rounded-md border border-slate-800 bg-slate-950/70 px-3 py-3 text-sm text-slate-300"
           role="status"
         >
-          Preparing secure checkout...
+          {props.message ?? 'Preparing secure checkout...'}
         </p>
       )
 

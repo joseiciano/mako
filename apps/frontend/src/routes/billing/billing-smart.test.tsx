@@ -8,12 +8,14 @@ const {
   useCreditPackagesMock,
   useTransactionHistoryMock,
   BillingCheckoutMock,
+  BillingCheckoutReturnMock,
 } = vi.hoisted(function createMocks() {
   return {
     useAccountMock: vi.fn(),
     useCreditPackagesMock: vi.fn(),
     useTransactionHistoryMock: vi.fn(),
     BillingCheckoutMock: vi.fn(),
+    BillingCheckoutReturnMock: vi.fn(),
   }
 })
 
@@ -41,12 +43,29 @@ vi.mock('./billing-checkout-smart', function mockBillingCheckoutModule() {
   }
 })
 
+vi.mock('./billing-checkout-return-smart', function mockReturnModule() {
+  return {
+    BillingCheckoutReturn: BillingCheckoutReturnMock,
+  }
+})
+
 describe('billing-smart query state orchestration', function billingSmartSuite() {
   beforeEach(function resetMocks() {
     useAccountMock.mockReset()
     useCreditPackagesMock.mockReset()
     useTransactionHistoryMock.mockReset()
     BillingCheckoutMock.mockReset()
+    BillingCheckoutReturnMock.mockReset()
+    BillingCheckoutReturnMock.mockImplementation(function MockReturn(props) {
+      return (
+        <div data-testid="billing-return-mock">
+          <span>Return for {props.sessionId}</span>
+          <button type="button" onClick={props.onDismiss}>
+            Dismiss return
+          </button>
+        </div>
+      )
+    })
     BillingCheckoutMock.mockImplementation(function MockCheckout(props) {
       return (
         <div data-testid="billing-checkout-mock">
@@ -283,6 +302,58 @@ describe('billing-smart query state orchestration', function billingSmartSuite()
     expect(screen.queryByTestId('billing-checkout-mock')).not.toBeInTheDocument()
     expect(firstRadio).not.toBeDisabled()
     expect(screen.getByRole('button', { name: /start purchase/i })).toBeInTheDocument()
+  })
+
+  it('shows the return view for the session in the URL and clears the parameter once', function run() {
+    mockAccountQuery({ data: createAccountFixture() })
+    const onReturnHandled = vi.fn()
+    const { rerender } = render(
+      <BillingSmart returnSessionId="cs_test_1" onReturnHandled={onReturnHandled} />,
+    )
+
+    expect(screen.getByTestId('billing-return-mock')).toHaveTextContent('cs_test_1')
+    expect(onReturnHandled).toHaveBeenCalledTimes(1)
+
+    rerender(<BillingSmart returnSessionId={undefined} onReturnHandled={onReturnHandled} />)
+    expect(screen.getByTestId('billing-return-mock')).toHaveTextContent('cs_test_1')
+    expect(onReturnHandled).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears the parameter even while the account is still loading', function run() {
+    mockAccountQuery({ isPending: true })
+    const onReturnHandled = vi.fn()
+    render(<BillingSmart returnSessionId="cs_test_1" onReturnHandled={onReturnHandled} />)
+    expect(onReturnHandled).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not call onReturnHandled without a returned session', function run() {
+    mockAccountQuery({ data: createAccountFixture() })
+    const onReturnHandled = vi.fn()
+    render(<BillingSmart onReturnHandled={onReturnHandled} />)
+    expect(onReturnHandled).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('billing-return-mock')).not.toBeInTheDocument()
+  })
+
+  it('leaves pack selection unlocked while the return view is shown', function run() {
+    mockAccountQuery({ data: createAccountFixture() })
+    render(<BillingSmart returnSessionId="cs_test_1" onReturnHandled={vi.fn()} />)
+    expect(screen.getByRole('radio', { name: /select 5 credits/i })).not.toBeDisabled()
+  })
+
+  it('removes the return view when dismissed', function run() {
+    mockAccountQuery({ data: createAccountFixture() })
+    render(<BillingSmart returnSessionId="cs_test_1" onReturnHandled={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: /dismiss return/i }))
+    expect(screen.queryByTestId('billing-return-mock')).not.toBeInTheDocument()
+  })
+
+  it('replaces the return view when a new purchase starts', function run() {
+    mockAccountQuery({ data: createAccountFixture() })
+    render(<BillingSmart returnSessionId="cs_test_1" onReturnHandled={vi.fn()} />)
+    fireEvent.click(screen.getByRole('radio', { name: /select 5 credits/i }))
+    fireEvent.click(screen.getByRole('button', { name: /start purchase/i }))
+    expect(screen.queryByTestId('billing-return-mock')).not.toBeInTheDocument()
+    expect(screen.getByTestId('billing-checkout-mock')).toBeInTheDocument()
   })
 
   it('passes transaction history data to BillingDumb on successful load', function run() {

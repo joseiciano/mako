@@ -24,6 +24,8 @@ export type BillingDumbProps = {
   onPurchase?: () => void
   /** Renders the embedded checkout once a purchase is started. */
   renderCheckout?: () => ReactNode
+  /** Renders the outcome of a purchase Stripe redirected back from. */
+  renderReturn?: () => ReactNode
   transactions?: CreditTransaction[]
   transactionsTotal?: number
   transactionsLoading?: boolean
@@ -96,6 +98,7 @@ function renderBillingContent(props: BillingDumbProps) {
 
       <div className="flex flex-col gap-6">
         <CreditPackageSection {...props} />
+        {props.renderReturn ? props.renderReturn() : null}
         {props.renderCheckout ? props.renderCheckout() : null}
 
         <TransactionHistorySection {...props} />

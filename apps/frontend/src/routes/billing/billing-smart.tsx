@@ -1,18 +1,38 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { CreditPackage } from '@mako/shared'
 import { useAccount } from '#/hooks/use-account'
 import { useCreditPackages } from '#/hooks/use-payments'
 import { useTransactionHistory } from '#/hooks/use-transaction-history'
 import { formatCentsToUsd } from '#/lib/format-currency'
+import { BillingCheckoutReturn } from './billing-checkout-return-smart'
 import { BillingCheckout } from './billing-checkout-smart'
 import { BillingDumb } from './billing-dumb'
 
-export function BillingSmart() {
+export type BillingSmartProps = {
+  /** Checkout Session id from `?session_id=` after a Stripe redirect. */
+  returnSessionId?: string
+  /** Called once the returned id is read, so the route can drop the parameter. */
+  onReturnHandled?: () => void
+}
+
+export function BillingSmart(props: BillingSmartProps) {
   const accountQuery = useAccount()
   const packagesQuery = useCreditPackages()
   const transactionsQuery = useTransactionHistory()
   const [selectedPackageId, setSelectedPackageId] = useState<string>()
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false)
+  // Kept in state so the return view survives the parameter being removed.
+  const [returnSessionId, setReturnSessionId] = useState(props.returnSessionId)
+  const returnHandledRef = useRef(false)
+
+  useEffect(function clearReturnParameter() {
+    if (!props.returnSessionId || returnHandledRef.current) {
+      return
+    }
+    returnHandledRef.current = true
+    props.onReturnHandled?.()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   if (accountQuery.isPending) {
     return <BillingDumb state="loading" />
@@ -41,6 +61,7 @@ export function BillingSmart() {
 
   function handlePurchase() {
     if (selectedPackageId) {
+      setReturnSessionId(undefined)
       setIsCheckoutOpen(true)
     }
   }
@@ -77,6 +98,20 @@ export function BillingSmart() {
       }
       isRetryingTransactions={transactionsQuery.isFetching}
       onRetryTransactions={transactionsQuery.refetch}
+      renderReturn={
+        returnSessionId
+          ? function renderReturn() {
+              return (
+                <BillingCheckoutReturn
+                  sessionId={returnSessionId}
+                  onDismiss={function handleReturnDismiss() {
+                    setReturnSessionId(undefined)
+                  }}
+                />
+              )
+            }
+          : undefined
+      }
       renderCheckout={
         isCheckoutOpen && selectedPackage
           ? function renderCheckout() {
