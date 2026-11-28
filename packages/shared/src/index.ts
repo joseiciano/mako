@@ -164,6 +164,7 @@ export {
   subscriptionStatusSchema,
   subscriptionStateSchema,
   subscriptionStateResponseSchema,
+  createPortalSessionResponseSchema,
 } from './subscription'
 export type {
   SubscriptionPlan,
@@ -171,6 +172,7 @@ export type {
   SubscriptionStatus,
   SubscriptionState,
   SubscriptionStateResponse,
+  CreatePortalSessionResponse,
 } from './subscription'
 export {
   checkoutSessionStatusResponseSchema,

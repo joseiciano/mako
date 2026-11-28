@@ -11,10 +11,12 @@ export {
   CatalogPriceMissingError,
   CheckoutConfigurationError,
   CheckoutSessionNotFoundError,
+  NoStripeCustomerError,
   PaymentPackageNotFoundError,
   PaymentUnauthorizedError,
   PaymentValidationError,
   PaymentWebhookSignatureError,
+  PortalConfigurationMissingError,
   StripeCustomerUserNotFoundError,
   type AccountSession,
   type PaymentServiceLogger,
@@ -28,3 +30,9 @@ export {
   type SubscriptionUserResolution,
 } from './subscription-user-resolver'
 export { InvoiceFulfillment, type InvoiceFulfillmentOutcome } from './invoice-fulfillment'
+export {
+  PortalService,
+  createPortalConfigurationResolver,
+  type PortalConfigurationResolver,
+  type PortalCustomerLookup,
+} from './portal-service'

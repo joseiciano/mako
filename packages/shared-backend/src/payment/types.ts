@@ -51,6 +51,20 @@ export class CheckoutConfigurationError extends Error {
   }
 }
 
+export class NoStripeCustomerError extends Error {
+  constructor(message = 'The user has no Stripe customer yet.') {
+    super(message)
+    this.name = 'NoStripeCustomerError'
+  }
+}
+
+export class PortalConfigurationMissingError extends Error {
+  constructor(message = 'No Mako-managed Stripe portal configuration exists. Run the portal sync script.') {
+    super(message)
+    this.name = 'PortalConfigurationMissingError'
+  }
+}
+
 export class PaymentValidationError extends Error {
   constructor(message: string) {
     super(message)

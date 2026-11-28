@@ -41,3 +41,8 @@ export const subscriptionStateResponseSchema = z.object({
   subscription: subscriptionStateSchema.nullable(),
 })
 export type SubscriptionStateResponse = z.infer<typeof subscriptionStateResponseSchema>
+
+export const createPortalSessionResponseSchema = z.object({
+  url: z.string().url(),
+})
+export type CreatePortalSessionResponse = z.infer<typeof createPortalSessionResponseSchema>
