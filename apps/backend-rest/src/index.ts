@@ -28,8 +28,10 @@ import {
   InterviewerApplicationRepository,
   InterviewerApplicationService,
   CheckoutService,
+  createPortalConfigurationResolver,
   InvoiceFulfillment,
   PaymentService,
+  PortalService,
   PremiumAvailabilityRepository,
   PremiumAvailabilityService,
   type PremiumAvailabilityServiceLogger,
@@ -563,6 +565,16 @@ export function createApp(): Hono<{ Bindings: WorkerBindings }> {
     },
     createSubscriptionService: function createSubscriptionService(context) {
       return new SubscriptionService(new SubscriptionRepository(createDatabaseQueryExecutor(context.bindings)))
+    },
+    createPortalService: function createPortalService(context) {
+      const stripe = getStripeClient(context.bindings)
+      return new PortalService(
+        stripe,
+        new StripeCustomerRepository(createDatabaseQueryExecutor(context.bindings)),
+        createPortalConfigurationResolver({ stripe, logger: consolePaymentLogger }),
+        consolePaymentLogger,
+        context.bindings.FRONTEND_ORIGIN,
+      )
     },
     createCheckoutService: function createCheckoutService(context) {
       const stripe = getStripeClient(context.bindings)
