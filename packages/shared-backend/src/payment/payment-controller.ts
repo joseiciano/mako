@@ -4,12 +4,14 @@ import {
   createCheckoutSessionResponseSchema,
   creditPackageListResponseSchema,
   subscriptionPlanListResponseSchema,
+  subscriptionStateResponseSchema,
 } from '@mako/shared'
 import type { Context, Hono } from 'hono'
 import { ZodError } from 'zod'
 import { listSubscriptionPlans } from './catalog'
 import type { CheckoutService } from './checkout-service'
 import type { PaymentService } from './payment-service'
+import type { SubscriptionService } from './subscription-service'
 import {
   CatalogPriceMissingError,
   CheckoutConfigurationError,
@@ -26,6 +28,7 @@ type ControllerBindings = Record<string, unknown>
 export type PaymentControllerOptions<Bindings extends ControllerBindings> = {
   createService: (context: { bindings: Bindings }) => PaymentService
   createCheckoutService: (context: { bindings: Bindings }) => CheckoutService
+  createSubscriptionService: (context: { bindings: Bindings }) => SubscriptionService
   resolveSession: (
     context: Context<{ Bindings: Bindings }>,
   ) => Promise<AccountSession | null> | AccountSession | null
@@ -56,6 +59,20 @@ export function registerPaymentController<Bindings extends ControllerBindings>(
       return c.json({ error: 'Authentication is required.' }, 401)
     }
     return c.json(subscriptionPlanListResponseSchema.parse({ plans: listSubscriptionPlans() }), 200)
+  })
+
+  app.get('/api/payments/subscription', async function getSubscriptionHandler(c) {
+    const session = await options.resolveSession(c)
+    if (!session) {
+      return c.json({ error: 'Authentication is required.' }, 401)
+    }
+    try {
+      const subscriptionService = options.createSubscriptionService({ bindings: c.env })
+      const subscription = await subscriptionService.getSubscription(session.userId)
+      return c.json(subscriptionStateResponseSchema.parse({ subscription }), 200)
+    } catch (error) {
+      return toPaymentErrorResponse(c, error)
+    }
   })
 
   app.post('/api/payments/checkout-session', async function createCheckoutSessionHandler(c) {

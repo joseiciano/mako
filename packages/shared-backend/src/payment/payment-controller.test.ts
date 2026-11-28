@@ -4,6 +4,7 @@ import type { CheckoutService } from './checkout-service'
 import { listCreditPackages } from './credit-packages'
 import { registerPaymentController } from './payment-controller'
 import type { PaymentService } from './payment-service'
+import type { SubscriptionService } from './subscription-service'
 import {
   CatalogPriceMissingError,
   CheckoutConfigurationError,
@@ -18,15 +19,17 @@ const session = { userId: 'user-1' } as unknown as AccountSession
 function setup(resolved: AccountSession | null = session) {
   const createCheckoutSession = vi.fn().mockResolvedValue({ client_secret: 'cs_secret_1' })
   const getCheckoutSessionStatus = vi.fn().mockResolvedValue({ status: 'open', payment_status: 'unpaid', fulfilled: false })
+  const getSubscription = vi.fn().mockResolvedValue(null)
   const checkout = { createCheckoutSession, getCheckoutSessionStatus } as unknown as CheckoutService
   const app = new Hono<{ Bindings: Record<string, unknown> }>()
   registerPaymentController(app, {
     createService: () => ({}) as PaymentService,
     createCheckoutService: () => checkout,
+    createSubscriptionService: () => ({ getSubscription }) as unknown as SubscriptionService,
     resolveSession: () => resolved,
     getWebhookSecret: () => undefined,
   })
-  return { app, createCheckoutSession, getCheckoutSessionStatus }
+  return { app, createCheckoutSession, getCheckoutSessionStatus, getSubscription }
 }
 
 function setupWithPackages() {
@@ -34,6 +37,7 @@ function setupWithPackages() {
   registerPaymentController(app, {
     createService: () => ({ listPackages: listCreditPackages }) as unknown as PaymentService,
     createCheckoutService: () => ({}) as CheckoutService,
+    createSubscriptionService: () => ({}) as SubscriptionService,
     resolveSession: () => session,
     getWebhookSecret: () => undefined,
   })
@@ -151,6 +155,8 @@ describe('POST /api/payments/webhook', function webhookRouteSuite() {
     registerPaymentController(app, {
       createService: () => ({ handleWebhook }) as unknown as PaymentService,
       createCheckoutService: () => ({}) as CheckoutService,
+    createSubscriptionService: () => ({}) as SubscriptionService,
+      createSubscriptionService: () => ({}) as SubscriptionService,
       resolveSession: () => null,
       getWebhookSecret: () => 'whsec_test',
     })
@@ -211,5 +217,51 @@ describe('GET /api/payments/plans', function plansRouteSuite() {
 
     expect(res.status).toBe(200)
     expect(body.packages.map(function id(p) { return p.package_id })).toEqual(['mako_credits_5', 'mako_credits_10', 'mako_credits_20'])
+  })
+})
+
+describe('GET /api/payments/subscription', function subscriptionRouteSuite() {
+  const state = {
+    lookup_key: 'mako_plan_practice_monthly',
+    display_name: 'Practice',
+    status: 'active',
+    current_period_end: '2026-12-28T00:00:00.000Z',
+    cancel_at_period_end: false,
+    scheduled_lookup_key: null,
+    credits_per_period: 4,
+  }
+
+  it('returns { subscription: null } when the user has none', async function testNull() {
+    const { app, getSubscription } = setup()
+
+    const res = await app.request('/api/payments/subscription')
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ subscription: null })
+    expect(getSubscription).toHaveBeenCalledWith('user-1')
+  })
+
+  it('returns the documented row shape', async function testRow() {
+    const { app, getSubscription } = setup()
+    getSubscription.mockResolvedValue(state)
+
+    const res = await app.request('/api/payments/subscription')
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ subscription: state })
+  })
+
+  it('returns 401 without a session and reads nothing', async function testUnauthenticated() {
+    const { app, getSubscription } = setup(null)
+
+    expect((await app.request('/api/payments/subscription')).status).toBe(401)
+    expect(getSubscription).not.toHaveBeenCalled()
+  })
+
+  it('returns 500 when the read fails', async function testFailure() {
+    const { app, getSubscription } = setup()
+    getSubscription.mockRejectedValue(new Error('db down'))
+
+    expect((await app.request('/api/payments/subscription')).status).toBe(500)
   })
 })

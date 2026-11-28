@@ -1,14 +1,5 @@
+import type { SubscriptionStatus } from '@mako/shared'
 import type { SqlQueryExecutor } from '../index'
-
-export type SubscriptionStatus =
-  | 'incomplete'
-  | 'incomplete_expired'
-  | 'trialing'
-  | 'active'
-  | 'past_due'
-  | 'canceled'
-  | 'unpaid'
-  | 'paused'
 
 export type SubscriptionRecord = {
   id: string

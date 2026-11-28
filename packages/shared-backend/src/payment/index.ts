@@ -19,3 +19,11 @@ export {
   type AccountSession,
   type PaymentServiceLogger,
 } from './types'
+export { SubscriptionService } from './subscription-service'
+export { SubscriptionSync, isSubscriptionSyncEvent, type SubscriptionSyncOutcome } from './subscription-sync'
+export { SubscriptionRepository, isLiveSubscriptionConflict, type SubscriptionRecord } from './subscription-repository'
+export {
+  resolveSubscriptionUser,
+  type SubscriptionUserLookup,
+  type SubscriptionUserResolution,
+} from './subscription-user-resolver'
