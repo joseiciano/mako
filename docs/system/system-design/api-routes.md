@@ -138,19 +138,19 @@ Shapes:
     {
       "packages": [
         {
-          "package_id": "credits_5",
+          "package_id": "mako_credits_5",
           "display_name": "5 Credits",
           "amount_cents": 2500,
           "credits_granted": 5
         },
         {
-          "package_id": "credits_10",
+          "package_id": "mako_credits_10",
           "display_name": "10 Credits",
           "amount_cents": 4500,
           "credits_granted": 10
         },
         {
-          "package_id": "credits_20",
+          "package_id": "mako_credits_20",
           "display_name": "20 Credits",
           "amount_cents": 8000,
           "credits_granted": 20
@@ -167,7 +167,7 @@ Shapes:
   - **Response Body**: `{ client_secret: string }`
   - **Behavior Rules**:
     - Route is authenticated; unauthenticated requests receive 401.
-    - `package_id` is validated against the server-side package configuration; unknown packages are rejected with 400.
+    - `package_id` is a Stripe price lookup key from the server catalog (`mako_credits_5`, `mako_credits_10`, `mako_credits_20`), synced to Stripe with `node packages/shared-backend/scripts/sync-stripe-catalog.mjs`. `package_id` is validated against the server-side package configuration; unknown packages are rejected with 400.
     - Creates a Stripe Payment Intent with `amount` resolved from the package config, `currency: "usd"`, and `metadata` containing `package_id` and `user_id`.
     - Does not store the Payment Intent at creation time; the webhook handler creates the authoritative transaction record.
     - Credit balance does not change until the webhook processes `payment_intent.succeeded`.
@@ -179,7 +179,7 @@ Shapes:
   - **Response Body**: `200 OK`
   - **Behavior Rules**:
     - Verifies the Stripe webhook signature using `STRIPE_WEBHOOK_SECRET` before processing; invalid signatures return 400.
-    - Handles `payment_intent.succeeded`: resolves `credits_granted` from package config via `metadata.package_id` and grants credits via the credit service. Idempotent via the unique constraint on `Credit_Transactions.stripe_payment_intent_id`.
+    - Handles `payment_intent.succeeded`: resolves `credits_granted` from package config via `metadata.package_id` (legacy `credits_N` ids resolve through an alias map) and grants credits via the credit service. Idempotent via the unique constraint on `Credit_Transactions.stripe_payment_intent_id`.
     - Handles `payment_intent.payment_failed`: logs the failure with payment intent id and user context; does not affect balances.
     - Returns `200 OK` for all recognized event types to acknowledge receipt.
     - Does not send email or push notifications (notification scope belongs to the notification service).
