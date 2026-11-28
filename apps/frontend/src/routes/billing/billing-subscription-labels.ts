@@ -1,17 +1,19 @@
-const PLAN_KEY_PATTERN = /^mako_plan_([a-z0-9]+)_monthly$/
+import type { SubscriptionPlan } from '@mako/shared'
 
 /**
  * The subscription state carries only the scheduled plan's lookup key, so the
- * name is read from the key. An unrecognised key gets a neutral label.
+ * name comes from the plans list. Until that list is known, or for an unknown
+ * key, the label stays neutral.
  */
-export function formatPlanLabel(lookupKey: string): string {
-  const match = PLAN_KEY_PATTERN.exec(lookupKey)
+export function findPlanName(
+  plans: SubscriptionPlan[] | undefined,
+  lookupKey: string,
+): string {
+  const plan = plans?.find(function matchesKey(candidate) {
+    return candidate.lookup_key === lookupKey
+  })
 
-  if (!match) {
-    return 'another plan'
-  }
-
-  return match[1].charAt(0).toUpperCase() + match[1].slice(1)
+  return plan?.display_name ?? 'another plan'
 }
 
 export function formatSubscriptionStatus(status: string): string {

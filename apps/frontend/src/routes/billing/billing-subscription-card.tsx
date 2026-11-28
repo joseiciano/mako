@@ -1,12 +1,14 @@
-import type { SubscriptionState } from '@mako/shared'
+import type { SubscriptionPlan, SubscriptionState } from '@mako/shared'
 import { formatDateUtc } from '#/lib/format-date'
 import {
-  formatPlanLabel,
+  findPlanName,
   formatSubscriptionStatus,
 } from './billing-subscription-labels'
 
 export type BillingSubscriptionCardProps = {
   subscription: SubscriptionState
+  /** Plan list used to name the scheduled plan; the label stays neutral until it loads. */
+  plans?: SubscriptionPlan[]
   onManage: () => void
   isManaging: boolean
   manageError?: string
@@ -52,7 +54,7 @@ export function BillingSubscriptionCard(props: BillingSubscriptionCardProps) {
         )}
         {subscription.scheduled_lookup_key && (
           <p>
-            Changes to {formatPlanLabel(subscription.scheduled_lookup_key)} on {periodEnd}
+            Changes to {findPlanName(props.plans, subscription.scheduled_lookup_key)} on {periodEnd}
           </p>
         )}
       </div>

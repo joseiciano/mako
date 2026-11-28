@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import type { SubscriptionState } from '@mako/shared'
+import type { SubscriptionPlan, SubscriptionState } from '@mako/shared'
 import {
   BillingSubscriptionCard,
   type BillingSubscriptionCardProps,
@@ -16,6 +16,16 @@ function createSubscription(overrides: Partial<SubscriptionState> = {}): Subscri
     scheduled_lookup_key: null,
     credits_per_period: 12,
     ...overrides,
+  }
+}
+
+function plan(lookupKey: string, displayName: string): SubscriptionPlan {
+  return {
+    lookup_key: lookupKey,
+    display_name: displayName,
+    amount_cents: 1500,
+    credits_per_period: 4,
+    interval: 'month',
   }
 }
 
@@ -66,9 +76,25 @@ describe('BillingSubscriptionCard', function cardSuite() {
   })
 
   it('shows the scheduled plan change with its date', function run() {
+    renderCard(createSubscription({ scheduled_lookup_key: 'mako_plan_practice_monthly' }), {
+      plans: [plan('mako_plan_practice_monthly', 'Starter Pack Plan')],
+    })
+
+    expect(screen.getByText('Changes to Starter Pack Plan on Dec 15, 2026')).toBeTruthy()
+  })
+
+  it('does not guess the scheduled plan name from its key', function run() {
+    renderCard(createSubscription({ scheduled_lookup_key: 'mako_plan_practice_monthly' }), {
+      plans: [plan('mako_plan_intensive_monthly', 'Intensive')],
+    })
+
+    expect(screen.getByText('Changes to another plan on Dec 15, 2026')).toBeTruthy()
+  })
+
+  it('uses the neutral label while the plans are not loaded', function run() {
     renderCard(createSubscription({ scheduled_lookup_key: 'mako_plan_practice_monthly' }))
 
-    expect(screen.getByText('Changes to Practice on Dec 15, 2026')).toBeTruthy()
+    expect(screen.getByText('Changes to another plan on Dec 15, 2026')).toBeTruthy()
   })
 
   it('falls back to a neutral label for an unknown scheduled plan key', function run() {

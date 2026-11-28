@@ -1,10 +1,12 @@
-import type { SubscriptionState } from '@mako/shared'
+import type { SubscriptionPlan, SubscriptionState } from '@mako/shared'
 import type { ReactNode } from 'react'
 import { BillingSubscriptionCard } from './billing-subscription-card'
 
 export type BillingSubscriptionSectionProps = {
   /** `undefined` while unknown, `null` for a user with no subscription. */
   subscription?: SubscriptionState | null
+  /** Plan list, used to name a scheduled plan change. */
+  plans?: SubscriptionPlan[]
   subscriptionLoading?: boolean
   subscriptionError?: string
   isRetryingSubscription?: boolean
@@ -54,6 +56,7 @@ export function BillingSubscriptionSection(props: BillingSubscriptionSectionProp
         isManaging={props.isManagingSubscription ?? false}
         manageError={props.manageSubscriptionError}
         onManage={props.onManageSubscription ?? noop}
+        plans={props.plans}
         subscription={props.subscription}
       />
     )
