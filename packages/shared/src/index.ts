@@ -161,10 +161,16 @@ export {
 export {
   subscriptionPlanSchema,
   subscriptionPlanListResponseSchema,
+  subscriptionStatusSchema,
+  subscriptionStateSchema,
+  subscriptionStateResponseSchema,
 } from './subscription'
 export type {
   SubscriptionPlan,
   SubscriptionPlanListResponse,
+  SubscriptionStatus,
+  SubscriptionState,
+  SubscriptionStateResponse,
 } from './subscription'
 export {
   checkoutSessionStatusResponseSchema,
