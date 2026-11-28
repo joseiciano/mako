@@ -177,6 +177,7 @@ jobs:
           BETTER_AUTH_TRUSTED_ORIGINS: ${{ secrets.BETTER_AUTH_TRUSTED_ORIGINS }}
           STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
           STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
+          BACKEND_CUSTOM_DOMAIN: ${{ vars.BACKEND_CUSTOM_DOMAIN }}
         run: |
           test -n "$CLOUDFLARE_API_TOKEN" || (echo "Missing CLOUDFLARE_API_TOKEN" && exit 1)
           test -n "$CLOUDFLARE_RUNTIME_API_TOKEN" || (echo "Missing CLOUDFLARE_RUNTIME_API_TOKEN" && exit 1)
@@ -188,6 +189,7 @@ jobs:
           if [[ "$DEPLOYMENT_ENVIRONMENT" == "production" ]]; then
             test -n "$STRIPE_SECRET_KEY" || (echo "Missing STRIPE_SECRET_KEY" && exit 1)
             test -n "$STRIPE_WEBHOOK_SECRET" || (echo "Missing STRIPE_WEBHOOK_SECRET" && exit 1)
+            test -n "$BACKEND_CUSTOM_DOMAIN" || (echo "Missing BACKEND_CUSTOM_DOMAIN" && exit 1)
           else
             echo "Stripe secrets are optional in staging; payment routes remain disabled when absent."
           fi
@@ -282,7 +284,7 @@ jobs:
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           packageManager: pnpm
           workingDirectory: apps/backend-rest
-          command: deploy --config wrangler.jsonc
+          command: deploy --config wrangler.jsonc${{ vars.BACKEND_CUSTOM_DOMAIN && format(' --domain {0}', vars.BACKEND_CUSTOM_DOMAIN) || '' }}
 
       - name: Reassert backend query-string redaction
         env:
@@ -389,12 +391,14 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           VITE_AUTH_BASE_URL: ${{ secrets.VITE_AUTH_BASE_URL }}
           VITE_STRIPE_PUBLISHABLE_KEY: ${{ secrets.VITE_STRIPE_PUBLISHABLE_KEY }}
+          FRONTEND_CUSTOM_DOMAIN: ${{ vars.FRONTEND_CUSTOM_DOMAIN }}
         run: |
           test -n "$CLOUDFLARE_API_TOKEN" || (echo "Missing CLOUDFLARE_API_TOKEN" && exit 1)
           test -n "$CLOUDFLARE_ACCOUNT_ID" || (echo "Missing CLOUDFLARE_ACCOUNT_ID" && exit 1)
           test -n "$VITE_AUTH_BASE_URL" || (echo "Missing VITE_AUTH_BASE_URL" && exit 1)
           if [[ "$DEPLOYMENT_ENVIRONMENT" == "production" ]]; then
             test -n "$VITE_STRIPE_PUBLISHABLE_KEY" || (echo "Missing VITE_STRIPE_PUBLISHABLE_KEY" && exit 1)
+            test -n "$FRONTEND_CUSTOM_DOMAIN" || (echo "Missing FRONTEND_CUSTOM_DOMAIN" && exit 1)
           fi
 
       - name: Build frontend application
@@ -414,4 +418,4 @@ jobs:
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           packageManager: pnpm
           workingDirectory: apps/frontend
-          command: deploy
+          command: deploy${{ vars.FRONTEND_CUSTOM_DOMAIN && format(' --domain {0}', vars.FRONTEND_CUSTOM_DOMAIN) || '' }}

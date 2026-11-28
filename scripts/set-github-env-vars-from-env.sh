@@ -38,6 +38,12 @@ VARIABLES=(
   "EMAIL_SENDING_DOMAIN"
 )
 
+# Uploaded only when set. The deploy workflow requires both in production.
+OPTIONAL_VARIABLES=(
+  "FRONTEND_CUSTOM_DOMAIN"
+  "BACKEND_CUSTOM_DOMAIN"
+)
+
 # Validate the full file before mutating GitHub so a missing later value cannot
 # leave the environment partially updated.
 for key in "${VARIABLES[@]}"; do
@@ -48,6 +54,15 @@ for key in "${VARIABLES[@]}"; do
 done
 
 for key in "${VARIABLES[@]}"; do
+  gh variable set "$key" --repo "$REPO" --env "$ENVIRONMENT" --body "${!key}" >/dev/null
+  echo "$key: set as GitHub Environment variable"
+done
+
+for key in "${OPTIONAL_VARIABLES[@]}"; do
+  if [[ -z "${!key:-}" ]]; then
+    echo "$key: not set, skipped"
+    continue
+  fi
   gh variable set "$key" --repo "$REPO" --env "$ENVIRONMENT" --body "${!key}" >/dev/null
   echo "$key: set as GitHub Environment variable"
 done

@@ -51,7 +51,7 @@ Provisioning and bootstrap credentials:
 | Secret | Purpose |
 |---|---|
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare account ID for the selected environment |
-| `CLOUDFLARE_API_TOKEN` | The single environment-scoped CI token used by the bootstrap script and Wrangler; it must cover Workers, Queues, R2, Hyperdrive, Workflows, and Email Sending (zone) edit permissions and is never exposed to Worker runtime code |
+| `CLOUDFLARE_API_TOKEN` | The single environment-scoped CI token used by the bootstrap script and Wrangler; it must cover Workers, Queues, R2, Hyperdrive, Workflows, and Email Sending (zone) edit permissions, plus Workers Routes (zone) edit on the custom-domain zone when `FRONTEND_CUSTOM_DOMAIN` or `BACKEND_CUSTOM_DOMAIN` is set and is never exposed to Worker runtime code |
 | `NEON_API_KEY` | Required Neon API key used by `scripts/bootstrap.sh` to create the environment's project, role, and database |
 | `NEON_ORG_ID` | Neon organization that owns the environment's project |
 
@@ -81,9 +81,13 @@ Application and runtime values:
 |---|---|---|
 | `EMAIL_SENDING_ZONE_ID` | Cloudflare zone containing the environment's sending domain | 32-character zone ID |
 | `EMAIL_SENDING_DOMAIN` | Environment-specific sending domain, created by `scripts/bootstrap.sh` in that zone | `mail.staging.example.com` |
+| `FRONTEND_CUSTOM_DOMAIN` | Custom domain the frontend Worker deploys to (`wrangler deploy --domain`); required in production, optional in staging | `makocode.app` |
+| `BACKEND_CUSTOM_DOMAIN` | Custom domain the backend Worker deploys to (`wrangler deploy --domain`); required in production, optional in staging | `api.makocode.app` |
 
 The committed Wrangler config derives `AUTH_EMAIL_FROM` as `noreply@${EMAIL_SENDING_DOMAIN}` (CI renders it into the committed `noreply@example.invalid` placeholder), exposes it to `backend-rest` as a non-secret plain-text binding, and restricts the `EMAIL` binding's sender allowlist to that address. `AUTH_EMAIL_FROM` is not stored in GitHub.
 
+
+When the custom-domain variables are set, `BETTER_AUTH_URL` and `VITE_AUTH_BASE_URL` use `https://<BACKEND_CUSTOM_DOMAIN>` and `BETTER_AUTH_TRUSTED_ORIGINS` uses `https://<FRONTEND_CUSTOM_DOMAIN>`. Production uses `makocode.app` (frontend) and `api.makocode.app` (backend).
 
 The backend always requires email verification before an email-and-password sign-in. No environment setting turns it off.
 
@@ -99,7 +103,7 @@ Pre-deploy synchronization is part of the bootstrap contract, not a post-deploy 
 
 1. Create both required GitHub Environments and apply their branch restrictions.
 2. Copy the matching template (`cp .env.staging.example .env.staging` or `cp .env.production.example .env.production`), fill it, then run `make bootstrap-staging .env.staging` or `make bootstrap-production .env.production`. The target exports the file into the one-time idempotent bootstrap, which creates/verifies the Neon project, Hyperdrive config, queues, R2 buckets with lifecycle rules, and Email Sending domain.
-3. On a fresh Neon project, paste the `DATABASE_URL` the bootstrap prints back into the same gitignored file, re-run bootstrap (it creates the Hyperdrive config from that direct URI — Hyperdrive itself provides pooling, so no separate pooled URI is needed), set `HYPERDRIVE_ID` from the summary, then run `make envs-staging .env.staging` or `make envs-production .env.production`. That uploads every known GitHub secret and the two non-secret environment variables.
+3. On a fresh Neon project, paste the `DATABASE_URL` the bootstrap prints back into the same gitignored file, re-run bootstrap (it creates the Hyperdrive config from that direct URI — Hyperdrive itself provides pooling, so no separate pooled URI is needed), set `HYPERDRIVE_ID` from the summary, then run `make envs-staging .env.staging` or `make envs-production .env.production`. That uploads every known GitHub secret and the non-secret environment variables (the custom-domain variables only when set).
 4. Grant the single `CLOUDFLARE_API_TOKEN` only the account and zone permissions needed by the bootstrap script and Wrangler. Keep `CLOUDFLARE_RUNTIME_API_TOKEN` least-privileged for runtime calls.
 5. Run migrations once per fresh environment (`pnpm db:migrate` with the environment's `DATABASE_URL`).
 6. Merge to `staging` or `main`, or dispatch `.github/workflows/deploy.yml` from the matching branch and environment. Do not dispatch the reusable workflows directly.
@@ -119,7 +123,7 @@ The Terraform stack was removed from the repository; `scripts/bootstrap.sh` plus
 
 ### Troubleshooting
 
-- **Missing configuration**: confirm the value exists in the selected GitHub Environment, including required `NEON_API_KEY`, `HYPERDRIVE_ID`, `VITE_AUTH_BASE_URL`, and both non-secret variables.
+- **Missing configuration**: confirm the value exists in the selected GitHub Environment, including required `NEON_API_KEY`, `HYPERDRIVE_ID`, `VITE_AUTH_BASE_URL`, and the non-secret variables (`FRONTEND_CUSTOM_DOMAIN` and `BACKEND_CUSTOM_DOMAIN` in production).
 - **Manual deployment rejected**: dispatch from `staging` with `staging`, or from `main` with `production`.
 - **Email Sending not ready**: inspect Email Sending domain/DNS state; re-run `scripts/bootstrap.sh` (its readiness poll is part of every run). Do not start the backend deployment until the domain reports enabled.
 - **Wrangler authentication failure**: verify `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` belong to the same selected environment.
