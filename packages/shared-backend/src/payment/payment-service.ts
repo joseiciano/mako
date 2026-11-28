@@ -3,8 +3,6 @@ import type { Stripe } from 'stripe'
 import { CreditIdempotencyConflictError } from '../credit/types'
 import type { CreditService } from '../credit/credit-service'
 import {
-  PaymentPackageNotFoundError,
-  PaymentUnauthorizedError,
   PaymentWebhookSignatureError,
   type AccountSession,
   type PaymentServiceLogger,
@@ -32,36 +30,6 @@ export class PaymentService {
 
   listPackages(): CreditPackage[] {
     return this.packages.map(function clone(pkg) { return { ...pkg } })
-  }
-
-  async createPaymentIntent(
-    session: AccountSession | null,
-    packageId: string,
-  ): Promise<{ client_secret: string }> {
-    if (!session) {
-      throw new PaymentUnauthorizedError()
-    }
-
-    const pkg = this.packages.find(function matchId(p) { return p.package_id === packageId })
-
-    if (!pkg) {
-      throw new PaymentPackageNotFoundError()
-    }
-
-    const paymentIntent = await this.stripe.paymentIntents.create({
-      amount: pkg.amount_cents,
-      currency: 'usd',
-      metadata: {
-        package_id: pkg.package_id,
-        user_id: session.userId,
-      },
-    })
-
-    if (!paymentIntent.client_secret) {
-      throw new Error('Stripe did not return a client secret for the payment intent.')
-    }
-
-    return { client_secret: paymentIntent.client_secret }
   }
 
   async handleWebhook(

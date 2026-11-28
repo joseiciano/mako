@@ -2,8 +2,6 @@ import {
   checkoutSessionStatusResponseSchema,
   createCheckoutSessionRequestSchema,
   createCheckoutSessionResponseSchema,
-  createPaymentIntentRequestSchema,
-  createPaymentIntentResponseSchema,
   creditPackageListResponseSchema,
 } from '@mako/shared'
 import type { Context, Hono } from 'hono'
@@ -45,25 +43,6 @@ export function registerPaymentController<Bindings extends ControllerBindings>(
     try {
       const packages = paymentService.listPackages()
       return c.json(creditPackageListResponseSchema.parse({ packages }), 200)
-    } catch (error) {
-      return toPaymentErrorResponse(c, error)
-    }
-  })
-
-  app.post('/api/payments/create-intent', async function createIntentHandler(c) {
-    const session = await options.resolveSession(c)
-    if (!session) {
-      return c.json({ error: 'Authentication is required.' }, 401)
-    }
-    const paymentService = options.createService({ bindings: c.env })
-    const jsonBody = await readRequestBody(c)
-    if (jsonBody === null) {
-      return c.json({ error: 'Request body must be valid JSON.' }, 400)
-    }
-    try {
-      const parsedBody = createPaymentIntentRequestSchema.parse(jsonBody)
-      const result = await paymentService.createPaymentIntent(session, parsedBody.package_id)
-      return c.json(createPaymentIntentResponseSchema.parse(result), 200)
     } catch (error) {
       return toPaymentErrorResponse(c, error)
     }

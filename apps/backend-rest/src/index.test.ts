@@ -1241,60 +1241,15 @@ describe('payment routes', function () {
     expect(response.status).toBe(401)
   })
 
-  it('creates a payment intent and returns the client secret', async function () {
-    const mockStripe = createMockStripeClient()
-    vi.spyOn(sharedBackend, 'createStripeClient').mockReturnValue(mockStripe)
-    const app = createApp()
-    const response = await createPaymentIntent(app, { package_id: 'mako_credits_5' })
-    expect(response.status).toBe(200)
-    const body = await response.json()
-    expect(body).toEqual({ client_secret: 'pi_test_123_secret_abc' })
-    expect(mockStripe.paymentIntents.create).toHaveBeenCalledWith({
-      amount: 2500,
-      currency: 'usd',
-      metadata: {
-        package_id: 'mako_credits_5',
-        user_id: '11111111-1111-4111-8111-111111111111',
-      },
-    })
-  })
-
   it('passes the optional Stripe base URL to the client, and none when unset', async function () {
     const createClient = vi.spyOn(sharedBackend, 'createStripeClient').mockReturnValue(createMockStripeClient())
-    await createPaymentIntent(createApp(), { package_id: 'mako_credits_5' })
+    await getPaymentPackages(createApp())
     expect(createClient).toHaveBeenLastCalledWith(expect.any(String), undefined)
 
-    await createPaymentIntent(createApp(), { package_id: 'mako_credits_5' }, {
+    await getPaymentPackages(createApp(), {
       STRIPE_API_BASE_URL: 'http://stripe-mock:12111',
     })
     expect(createClient).toHaveBeenLastCalledWith(expect.any(String), 'http://stripe-mock:12111')
-  })
-
-  it('rejects unknown package_id with 400', async function () {
-    vi.spyOn(sharedBackend, 'createStripeClient').mockReturnValue(createMockStripeClient())
-    const app = createApp()
-    const response = await createPaymentIntent(app, { package_id: 'credits_999' })
-    expect(response.status).toBe(400)
-  })
-
-  it('rejects missing package_id with 400', async function () {
-    vi.spyOn(sharedBackend, 'createStripeClient').mockReturnValue(createMockStripeClient())
-    const app = createApp()
-    const response = await app.request('/api/payments/create-intent', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({}),
-    })
-    expect(response.status).toBe(400)
-  })
-
-  it('rejects unauthenticated create-intent requests with 401', async function () {
-    vi.spyOn(sharedBackend, 'createStripeClient').mockReturnValue(createMockStripeClient())
-    const app = createApp()
-    const response = await createPaymentIntent(app, { package_id: 'mako_credits_5' }, {
-      HYPERDRIVE: { connectionString: 'postgres://hyperdrive.local/mako' },
-    })
-    expect(response.status).toBe(401)
   })
 
   it('grants credits on payment_intent.succeeded webhook', async function () {
@@ -1387,7 +1342,7 @@ describe('payment routes', function () {
     expect(response.status).toBe(400)
   })
 
-  it('completes end-to-end purchase flow from create-intent to credit balance update', async function () {
+  it('completes the legacy purchase flow from payment_intent.succeeded webhook to credit balance update', async function () {
     const dbBinding = createDatabaseBinding({ credits: 8, freeAiInterviews: 1 })
     const env: WorkerBindings = {
       DB: dbBinding,
@@ -1411,17 +1366,11 @@ describe('payment routes', function () {
     vi.spyOn(sharedBackend, 'createStripeClient').mockReturnValue(mockStripe)
     const app = createApp()
 
-    // 1. Create payment intent
-    const intentResponse = await createPaymentIntent(app, { package_id: 'mako_credits_10' }, env)
-    expect(intentResponse.status).toBe(200)
-    const intent = (await intentResponse.json()) as { client_secret: string }
-    expect(intent.client_secret).toBe('pi_test_123_secret_abc')
-
-    // 2. Simulate Stripe webhook for the same payment intent
+    // 1. Simulate Stripe webhook for the payment intent
     const webhookResponse = await postWebhook(app, JSON.stringify({ id: 'evt_1' }), env)
     expect(webhookResponse.status).toBe(200)
 
-    // 3. Verify credit balance updated via GET /api/account
+    // 2. Verify credit balance updated via GET /api/account
     const accountResponse = await getAccount(app, env)
     const account = (await accountResponse.json()) as { credits: number }
     expect(account.credits).toBe(18) // 8 + 10
@@ -1493,18 +1442,6 @@ function getPaymentPackages(
   env: Partial<WorkerBindings> = {},
 ) {
   return app.request('/api/payments/packages', {}, env)
-}
-
-function createPaymentIntent(
-  app: ReturnType<typeof createApp>,
-  payload: { package_id?: string } = {},
-  env: Partial<WorkerBindings> = {},
-) {
-  return app.request('/api/payments/create-intent', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ package_id: payload.package_id ?? 'mako_credits_5' }),
-  }, env)
 }
 
 function postWebhook(

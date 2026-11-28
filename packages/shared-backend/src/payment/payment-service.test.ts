@@ -3,11 +3,7 @@ import { creditPackageListResponseSchema } from '@mako/shared'
 import { CREDIT_PACKAGES } from './credit-packages'
 import { PaymentService } from './payment-service'
 import { CreditIdempotencyConflictError } from '../credit/types'
-import {
-  PaymentPackageNotFoundError,
-  PaymentUnauthorizedError,
-  PaymentWebhookSignatureError,
-} from './types'
+import { PaymentWebhookSignatureError } from './types'
 import { CreditService } from '../credit/credit-service'
 import { CreditRepository } from '../credit/credit-repository'
 import type { QueryResult, SqlQuery, SqlQueryExecutor } from '../index'
@@ -27,7 +23,6 @@ function createMockCreditService(): CreditService {
 }
 
 const noopLogger = { info() {}, error() {} }
-const session = { userId: 'user-123', email: 'a@b.com' }
 
 describe('PaymentService', function paymentServiceSuite() {
   describe('listPackages', function listPackagesSuite() {
@@ -56,45 +51,6 @@ describe('PaymentService', function paymentServiceSuite() {
 
       expect(body.packages.map(function id(p) { return p.package_id })).toEqual(['mako_credits_5', 'mako_credits_10', 'mako_credits_20'])
       expect(Object.keys(body.packages[0]).sort()).toEqual(['amount_cents', 'credits_granted', 'display_name', 'package_id'])
-    })
-  })
-
-  describe('createPaymentIntent', function createPaymentIntentSuite() {
-    it('throws PaymentUnauthorizedError when session is null', async function testUnauthorized() {
-      const stripe = createMockStripe()
-      const creditService = createMockCreditService()
-      const service = new PaymentService(stripe, creditService, CREDIT_PACKAGES, noopLogger)
-
-      await expect(service.createPaymentIntent(null, 'mako_credits_5')).rejects.toBeInstanceOf(PaymentUnauthorizedError)
-    })
-
-    it('throws PaymentPackageNotFoundError for unknown package_id', async function testUnknownPackage() {
-      const stripe = createMockStripe()
-      const creditService = createMockCreditService()
-      const service = new PaymentService(stripe, creditService, CREDIT_PACKAGES, noopLogger)
-
-      await expect(service.createPaymentIntent(session, 'unknown')).rejects.toBeInstanceOf(PaymentPackageNotFoundError)
-    })
-
-    it('calls stripe.paymentIntents.create with correct amount, currency, and metadata', async function testCreateIntent() {
-      const stripe = createMockStripe()
-      const creditService = createMockCreditService()
-      const service = new PaymentService(stripe, creditService, CREDIT_PACKAGES, noopLogger)
-
-      const mockPaymentIntent = { id: 'pi_123', client_secret: 'secret_123' }
-      vi.mocked(stripe.paymentIntents.create).mockResolvedValue(mockPaymentIntent as any)
-
-      const result = await service.createPaymentIntent(session, 'mako_credits_5')
-
-      expect(stripe.paymentIntents.create).toHaveBeenCalledWith({
-        amount: 2500,
-        currency: 'usd',
-        metadata: {
-          package_id: 'mako_credits_5',
-          user_id: 'user-123',
-        },
-      })
-      expect(result).toEqual({ client_secret: 'secret_123' })
     })
   })
 

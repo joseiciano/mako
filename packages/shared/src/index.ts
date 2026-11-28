@@ -157,8 +157,6 @@ export type {
 export {
   creditPackageSchema,
   creditPackageListResponseSchema,
-  createPaymentIntentRequestSchema,
-  createPaymentIntentResponseSchema,
 } from './credit-packages'
 export {
   checkoutSessionStatusResponseSchema,
@@ -185,8 +183,6 @@ export type {
 export type {
   CreditPackage,
   CreditPackageListResponse,
-  CreatePaymentIntentRequest,
-  CreatePaymentIntentResponse,
 } from './credit-packages'
 
 export {
