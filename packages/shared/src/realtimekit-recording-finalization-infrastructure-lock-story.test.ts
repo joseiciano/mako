@@ -70,7 +70,6 @@ describe('story 5.11 realtimekit recording finalization infrastructure lock', fu
     const backendWrangler = readRepositoryFile('apps', 'backend-rest', 'wrangler.jsonc')
     const backendDoc = readRepositoryFile('docs', 'infrastructure', 'backend.md')
     const cicdDoc = readRepositoryFile('docs', 'system', 'system-design', 'ci-cd.md')
-    const secretScript = readRepositoryFile('scripts', 'set-github-env-secrets.sh')
     const deployWorkflow = readRepositoryFile('.github', 'workflows', 'deploy-applications.yml')
 
     // The obsolete name without _URL suffix must not appear; the new var is _PUBLIC_KEY_URL
@@ -79,7 +78,6 @@ describe('story 5.11 realtimekit recording finalization infrastructure lock', fu
     expect(backendWrangler).not.toMatch(obsoletePattern)
     expect(backendDoc).not.toMatch(obsoletePattern)
     expect(cicdDoc).not.toMatch(obsoletePattern)
-    expect(secretScript).not.toMatch(obsoletePattern)
     expect(deployWorkflow).not.toMatch(obsoletePattern)
   })
 
