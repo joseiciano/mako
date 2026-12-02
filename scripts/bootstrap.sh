@@ -3,7 +3,7 @@
 #
 # Creates every Cloudflare and Neon resource that the wrangler configs or
 # GitHub Environment values pin by ID (CON-002: no auto-provisioning in CI),
-# and prints the IDs to paste into GitHub secrets. Idempotent: existing
+# and prints the IDs to add to Doppler. Idempotent: existing
 # resources are detected and skipped (REQ-002). Ongoing deploys need nothing
 # from this script — CI runs migrate-db plus plain `wrangler deploy` jobs.
 #
@@ -175,14 +175,14 @@ echo
 
 # ---------------------------------------------------------------------------
 # Hyperdrive: mako-$ENVIRONMENT-hyperdrive wired to the Neon origin.
-# Detection-first: an existing config is skipped without needing
-# DATABASE_URL; it is only required when creating (classprints pattern).
-# The direct Neon host is used (same URI as DATABASE_URL) so the migrated
-# Hyperdrive keeps the origin Terraform configured; Hyperdrive itself pools
-# connections. Flags mirror Terraform: caching max-age 60, swr 15, limit 20.
+# Detection-first: DATABASE_URL is required only when creating the config.
+# Existing configs are converged below because this shared binding serves
+# auth, sessions, permissions, billing, and read-after-write application flows
+# that cannot tolerate stale SELECT results. Hyperdrive still provides
+# connection pooling with query caching disabled; the origin limit remains 20.
 # ---------------------------------------------------------------------------
 if wrangler hyperdrive list 2>/dev/null | grep -q "\b$HYPERDRIVE_NAME\b"; then
-  echo "hyperdrive  : $HYPERDRIVE_NAME (exists, skipped)"
+  echo "hyperdrive  : $HYPERDRIVE_NAME (exists)"
   HYPERDRIVE_ID="$(wrangler hyperdrive list 2>/dev/null | grep -B0 -A0 "$HYPERDRIVE_NAME" | sed -n 's/.*\([0-9a-f]\{32\}\).*/\1/p' | head -n 1 || true)"
   if [ -z "$HYPERDRIVE_ID" ]; then
     HYPERDRIVE_ID="$(wrangler hyperdrive list 2>/dev/null \
@@ -192,7 +192,7 @@ else
   : "${DATABASE_URL:?DATABASE_URL must be set to create the $HYPERDRIVE_NAME config}"
   CREATE_OUTPUT="$(wrangler hyperdrive create "$HYPERDRIVE_NAME" \
     --connection-string "$DATABASE_URL" \
-    --max-age 60 --swr 15 --origin-connection-limit 20 2>&1 || true)"
+    --caching-disabled --origin-connection-limit 20 2>&1 || true)"
   HYPERDRIVE_ID="$(printf '%s' "$CREATE_OUTPUT" | sed -n 's/.*config: \([0-9a-f]*\).*/\1/p' | head -n 1)"
   if [ -z "$HYPERDRIVE_ID" ]; then
     echo "hyperdrive  : CREATE FAILED — check DATABASE_URL" >&2
@@ -201,6 +201,19 @@ else
   fi
   echo "hyperdrive  : $HYPERDRIVE_NAME (created, id $HYPERDRIVE_ID)"
 fi
+
+if [ -z "${HYPERDRIVE_ID:-}" ]; then
+  echo "hyperdrive  : unable to resolve config ID for $HYPERDRIVE_NAME" >&2
+  exit 1
+fi
+
+if ! UPDATE_OUTPUT="$(wrangler hyperdrive update "$HYPERDRIVE_ID" \
+  --caching-disabled --origin-connection-limit 20 2>&1)"; then
+  echo "hyperdrive  : UPDATE FAILED — could not enforce cache-disabled reads" >&2
+  printf '%s\n' "$UPDATE_OUTPUT" >&2
+  exit 1
+fi
+echo "hyperdrive  : query caching disabled (origin connection limit 20)"
 echo
 
 # ---------------------------------------------------------------------------
@@ -316,21 +329,16 @@ Resource states:
 
 Next steps (manual; secrets never pass through this script — SEC-004):
 
-  1. Set the HYPERDRIVE_ID GitHub Environment secret:
+  1. Set HYPERDRIVE_ID in the $ENVIRONMENT Doppler config:
        $(if [ -n "${HYPERDRIVE_ID:-}" ]; then echo "$HYPERDRIVE_ID"; else echo "wrangler hyperdrive list  # copy the id for $HYPERDRIVE_NAME"; fi)
 
-  2. If this is a NEW Neon project, paste the DATABASE_URL printed above into
-       .env.$ENVIRONMENT
-     Re-run make bootstrap-$ENVIRONMENT .env.$ENVIRONMENT (it creates the
-     Hyperdrive config from that URI), then put the printed Hyperdrive ID
-     into HYPERDRIVE_ID in the same file.
+  2. If this is a NEW Neon project, add the DATABASE_URL printed above to the
+     $ENVIRONMENT Doppler config. Re-run make bootstrap-$ENVIRONMENT (it creates
+     the Hyperdrive config from that URI), then set HYPERDRIVE_ID in Doppler
+     from the printed Hyperdrive ID.
 
-  3. Upload every GitHub Environment secret and non-secret variable from that
-     gitignored file:
-       make envs-$ENVIRONMENT .env.$ENVIRONMENT
-
-     This sets the Worker/CI secrets plus EMAIL_SENDING_ZONE_ID,
-     EMAIL_SENDING_DOMAIN, and AUTH_EMAIL_VERIFICATION_ENFORCED.
+  3. Doppler syncs the config to the $ENVIRONMENT GitHub Environment. Confirm
+     the sync ran before the first deploy.
 
   4. Before the first deploy, run migrations:
        pnpm db:migrate  (with DATABASE_URL set to this environment's value)

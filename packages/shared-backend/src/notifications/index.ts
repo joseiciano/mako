@@ -15,6 +15,9 @@ export {
 export {
   reminderDueTransportMessageSchema,
   type ReminderDueTransportMessage,
+  workDueTransportMessageSchema,
+  type WorkDueTransportMessage,
+  type WorkDueDuty,
   type NotificationTransportMessage,
   type NotificationTransport,
 } from './notification-transport-message'
@@ -39,3 +42,19 @@ export {
   NotificationDispatchService,
   type NotificationDispatchServiceLogger,
 } from './notification-dispatch-service'
+
+export {
+  MAX_DELAY_SECONDS,
+  remainingDelaySeconds,
+  type DelayedSendOptions,
+} from './delayed-send'
+
+export {
+  processWorkDue,
+  sendWorkDue,
+  type CloseOverdueOutcome,
+  type FeedbackStaleOutcome,
+  type SendWorkDueInput,
+  type WorkDueDependencies,
+  type WorkDueLogger,
+} from './work-due'

@@ -2,6 +2,7 @@ import type { AccountProfile, UpdateAccountProfileInput } from '@mako/shared'
 import { employmentRecordInputSchema } from '@mako/shared'
 import type { PremiumCancellationService } from '../premium'
 import type { SqlQueryExecutor } from '../index'
+import { buildAccountPrivacyCleanupRequestedEvent } from '../notification-queue-event-contract'
 import type { DeleteAccountResponse } from './types'
 import { AccountRepository } from './account-repository'
 import {
@@ -76,30 +77,51 @@ export class AccountService {
     // The account stays active if any affected interview cannot be cleanly
     // cancelled or refunded.
     if (this.premiumCancellationService) {
-      const persistOutboxEvent = this.persistOutboxEvent
-
-      await this.premiumCancellationService.cancelUpcomingInterviewsForUser({
-        userId: userSession.userId,
-        persistOutboxEvent: persistOutboxEvent
-          ? persistOutboxEvent
-          : async function noOutboxEventPersistence(): Promise<never> {
-              throw new Error(
-                'Outbox event persistence is not configured for account cancellation.',
-              )
-            },
-        softDeleteAccount: async (queryExecutor) => {
-          const didDeleteAccount = await this.accountRepository.deleteAccount(
-            userSession.userId,
-            queryExecutor,
+      const persistOutboxEvent: (
+        event: unknown,
+        queryExecutor: SqlQueryExecutor,
+      ) => Promise<void> =
+        this.persistOutboxEvent ??
+        async function noOutboxEventPersistence(): Promise<never> {
+          throw new Error(
+            'Outbox event persistence is not configured for account cancellation.',
           )
+        }
 
-          if (!didDeleteAccount) {
-            throw new AccountNotFoundError(
-              'Unable to delete account because it does not exist or is already deleted.',
+      try {
+        await this.premiumCancellationService.cancelUpcomingInterviewsForUser({
+          userId: userSession.userId,
+          persistOutboxEvent,
+          softDeleteAccount: async (queryExecutor) => {
+            const didDeleteAccount = await this.accountRepository.deleteAccount(
+              userSession.userId,
+              queryExecutor,
             )
-          }
-        },
-      })
+
+            if (!didDeleteAccount) {
+              throw new AccountNotFoundError(
+                'Unable to delete account because it does not exist or is already deleted.',
+              )
+            }
+
+            // Durable privacy-cleanup outbox event (Story 5.15), persisted
+            // atomically with the soft-delete so the asynchronous raw
+            // artifact/transcript/feedback cleanup always has a durable
+            // record to process, even if this request fails after this point.
+            await persistOutboxEvent(
+              buildAccountPrivacyCleanupRequestedEvent({ userId: userSession.userId }),
+              queryExecutor,
+            )
+          },
+        })
+      } catch (error) {
+        // A retry after a partial failure finds the account already deleted;
+        // still revoke sessions so a deleted account cannot keep a live session.
+        if (error instanceof AccountNotFoundError) {
+          await this.accountRepository.invalidateSessions(userSession.userId)
+        }
+        throw error
+      }
 
       // The premium cancellation transaction already handled every upcoming
       // interview and the soft-delete, so the repository's direct bulk update

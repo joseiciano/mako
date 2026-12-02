@@ -483,6 +483,12 @@ Shapes:
     }
     ```
   - **Participant Scope**: Only the interview scheduler or interviewer can access this route. Non-participants receive a 404.
+  - **Report State Contract**: `feedback` is `null` until `feedback_status` is `ready` **and** the persisted feedback parses as the strict `interviewFeedbackV1Schema` (legacy/freeform JSON or any row that otherwise fails validation safely parses to `null` instead of crashing the endpoint — see `interviewDetailSchema`'s feedback `.catch(null)`). `transcript` is returned only to participants and only once persisted; while pending, processing, or unavailable it is `null`. Pending/failed/unavailable states are represented by `recording_status`, `feedback_status`, `feedback_unavailable_reason`, and `feedback_error_code` rather than by inferring meaning from `null` or placeholder prose. `feedback_error_code` is populated only when `feedback_status = 'failed'` and never carries provider error text or workflow/attempt identifiers.
+  - **Example States** (only the state-relevant fields are shown; all other fields keep their usual shape):
+    - `processing`: `{ "recording_status": "ready", "transcript": null, "feedback_status": "processing", "feedback_unavailable_reason": null, "feedback_error_code": null, "feedback_prompt_version": null, "feedback_generated_at": null, "feedback": null }`
+    - `failed`: `{ "feedback_status": "failed", "feedback_unavailable_reason": null, "feedback_error_code": "analysis_failed", "feedback": null }`
+    - `ready`: `{ "feedback_status": "ready", "feedback_unavailable_reason": null, "feedback_error_code": null, "feedback_prompt_version": "feedback-v1-2026-04-01", "feedback_generated_at": "2026-04-13T11:05:00.000Z", "feedback": { "schema_version": 1, "overall_score": 82, "summary": "...", "dimensions": { "...": "..." }, "strengths": [], "improvements": [] } }`
+    - `unavailable` (no consent): `{ "feedback_status": "not_started", "feedback_unavailable_reason": "no_consent", "feedback_error_code": null, "feedback": null }`
   - **Query Params**: None
 
 ### Premium Scheduling (Milestone 7)
@@ -618,7 +624,7 @@ Company route behavior:
 
 #### Server-controlled recording start and stop (no public route)
 - **Start**: `ensureRecordingStarted(interviewId)` is the single start operation, called after `POST /api/interviews/:id/start` (new or already `ongoing`) and after a consent grant. A compare-and-set `UPDATE` on `interviews` (`status = 'ongoing'`, `recording_status = 'not_started'`, all required consents active) persists a start claim (`recording_status = 'pending'`, `recording_start_claim_id`, `recording_start_claimed_at`) before any provider call, so concurrent callers start recording at most once. It starts one composite recording and one participant-separated audio track recording (`max_seconds = 3600` on the composite only; the track recording API documents no duration field) through RealtimeKit using `interviews.realtime_session_id` as the meeting ID, persists each returned provider recording ID as its own `interview_recordings` row, then sets `recording_status = 'recording'`. After a timeout, 5xx, or duplicate-active response it lists active provider recordings and persists any found before retrying; a stale `pending` claim (over 60 seconds) can be taken over and reconciled. Terminal provider errors set `recording_status = 'failed'`. Provider errors never fail the start or consent request.
-- **Stop**: the completion transaction (manual end or workflow timeout) inserts one `interview_recording_stop_handoffs` row (`ON CONFLICT DO NOTHING`); no provider call happens in the transaction. The `interview.completed` consumer in `notification-orchestrator` stops every provider recording idempotently (`stop_requested_at` / `stop_confirmed_at` checkpoints, already-stopped treated as success, active unpersisted provider recordings also stopped) and marks the handoff processed before triggering the feedback workflow. If the provider is unavailable the message is retried, and the scheduled sweep retries unprocessed handoffs. The sweep also stops any recording unconfirmed 3,600 s after its row was created (safety net; it can overrun by up to one 5-minute cron interval) and starts feedback for handoffs still unprocessed after 15 minutes.
+- **Stop**: the completion transaction (manual end or workflow timeout) inserts one `interview_recording_stop_handoffs` row (`ON CONFLICT DO NOTHING`); no provider call happens in the transaction. The `interview.completed` consumer in `notification-orchestrator` stops every provider recording idempotently (`stop_requested_at` / `stop_confirmed_at` checkpoints, already-stopped treated as success, active unpersisted provider recordings also stopped) and marks the handoff processed before triggering the feedback workflow. If the provider is unavailable the message is retried, and the scheduled sweep retries unprocessed handoffs. The sweep also stops any recording unconfirmed 3,600 s after its row was created (safety net; a delayed `work.due` message closes it at its deadline, and the hourly sweep is the backup) and starts feedback for handoffs still unprocessed after 15 minutes.
 - **Provider error mapping** (`RealtimeRecordingError`): network error, timeout, 5xx, 429 -> `provider_unavailable` (ambiguous, reconcile before retry); 404/400 -> `invalid_meeting`; 409 -> `duplicate_active_recording`; other 4xx or `ERRORED` status -> `recording_failed` (terminal). Provider bodies and credentials are never logged or returned.
 
 ### Provider Webhooks
@@ -636,7 +642,7 @@ Company route behavior:
     - On accepted `UPLOADED`, triggers the dedicated `RecordingFinalizationWorkflow` via `RECORDING_FINALIZATION_WORKFLOW.createBatch` with deterministic instance ID `recording-finalization-v1-{provider-recording-id}` and strict payload `{ recording_id: UUID, schema_version: 1 }` (also referenced as `recording_finalization` workflow). The `createBatch` call occurs only after `COMMIT`; trigger failure still returns `2xx` so the scheduled sweep can recover. Duplicate webhook delivery reuses the deterministic instance without parallel copies.
     - The `RecordingFinalizationWorkflow` fetches fresh recording/track status and short-lived download URLs from RealtimeKit by provider recording ID inside the workflow; signed download URLs are never persisted to SQL, logs, workflow return values, or step state. Downloads are streamed as `ReadableStream` directly to private `RECORDINGS_BUCKET` under canonical keys `interviews/{interviewId}/recording/{artifactUuid}` without materializing the full buffer, validating HTTPS origin, response status, content type, participant/role mapping, and bounded metadata.
     - Handles participant roles: a single TRACK provider recording ID can return multiple participant files — the workflow iterates every `download_url[].download_urls` entry, parses the encoded `user_id` from the filename, validates it against canonical interview scheduler/interviewer IDs, maps scheduler→`candidate` and peer interviewer→`interviewer`, and persists one `transcription_audio` artifact per file; composite is persisted as a single `playback_recording` artifact only. Never uses mixed composite audio for scoring. Canonical R2 keys remain `interviews/{interviewId}/recording/{artifactUuid}`; provider asset uniqueness is enforced durably.
-    - Bounded sweep recovery: the scheduled `*/5 * * * *` trigger in `notification-orchestrator` owns sweep/restart and is bounded over `UPLOADED` pending/failed rows by recording ID, reuses the same deterministic workflow IDs, restarts terminal skipped instances, and re-invokes `RecordingFinalizationWorkflow` for retry-safe recovery; recording transfer is never delegated to `FEEDBACK_WORKFLOW` or `InterviewFeedbackWorkflow`.
+    - Bounded sweep recovery: the hourly scheduled `0 * * * *` trigger in `notification-orchestrator` owns sweep/restart and is bounded over `UPLOADED` pending/failed rows by recording ID, reuses the same deterministic workflow IDs, restarts terminal skipped instances, and re-invokes `RecordingFinalizationWorkflow` for retry-safe recovery; recording transfer is never delegated to `FEEDBACK_WORKFLOW` or `InterviewFeedbackWorkflow`.
     - Does not expose provider error bodies to clients.
   - **Query Params**: None
 ### Artifacts
@@ -696,7 +702,53 @@ Company route behavior:
     }
     ```
   - **Behavior Rules**:
-    - Route is participant-only.
-    - Returns only status fields; does not include transcript or feedback prose.
+    - Route is participant-only; unauthenticated requests receive `401`, non-participants receive the established `404` interview-not-found semantics (same scoping as `GET /api/interviews/:id`).
+    - Returns only status fields; does not include transcript, feedback prose, artifact URLs, or private storage keys.
+    - `schema_version` reflects whether the persisted `feedback` object actually parses as the strict v1 schema (`1` once a ready report validates, otherwise `null`), so legacy/freeform rows safely report `null` instead of crashing or claiming readiness.
     - Designed for polling so active processing does not repeatedly transfer the full transcript/detail payload.
+  - **Example Responses by State**:
+    ```json
+    // not_started (no recording consent)
+    {
+      "feedback_status": "not_started",
+      "feedback_unavailable_reason": "no_consent",
+      "feedback_error_code": null,
+      "schema_version": null,
+      "prompt_version": null,
+      "updated_at": "2026-04-13T11:00:00.000Z"
+    }
+    ```
+    ```json
+    // processing
+    {
+      "feedback_status": "processing",
+      "feedback_unavailable_reason": null,
+      "feedback_error_code": null,
+      "schema_version": null,
+      "prompt_version": null,
+      "updated_at": "2026-04-13T11:05:00.000Z"
+    }
+    ```
+    ```json
+    // failed
+    {
+      "feedback_status": "failed",
+      "feedback_unavailable_reason": null,
+      "feedback_error_code": "analysis_failed",
+      "schema_version": null,
+      "prompt_version": null,
+      "updated_at": "2026-04-13T11:10:00.000Z"
+    }
+    ```
+    ```json
+    // ready
+    {
+      "feedback_status": "ready",
+      "feedback_unavailable_reason": null,
+      "feedback_error_code": null,
+      "schema_version": 1,
+      "prompt_version": "feedback-v1-2026-04-01",
+      "updated_at": "2026-04-13T11:15:00.000Z"
+    }
+    ```
   - **Query Params**: None

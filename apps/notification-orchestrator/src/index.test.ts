@@ -576,6 +576,83 @@ describe('notification-orchestrator queue handler', function queueHandlerSuite()
       expect(feedbackWorkflow.createBatch).toHaveBeenCalledTimes(1)
     })
 
+    it('sends one delayed feedback_deadline message on the first attempt, before any retry throw', async function run() {
+      const sent: Array<{ message: unknown; options: unknown }> = []
+      const recordingStop = {
+        processStopHandoff: vi.fn(async () => 'retry' as const),
+        sweepStopHandoffs: vi.fn(async () => [] as string[]),
+        sweepOverdueRecordings: vi.fn(async () => 0),
+      }
+      const { worker } = createTestWorker({ recordingStop })
+      const batch = createMockBatch([createMockMessage('msg-1', completedEventBody, 1)])
+      const env = {
+        ...createMockEnvWithFeedback(createMockFeedbackWorkflow()),
+        NOTIFICATION_QUEUE: {
+          async send(message: unknown, options: unknown) {
+            sent.push({ message, options })
+          },
+        } as unknown as Queue<NotificationTransportMessage>,
+      }
+
+      await worker.queue(batch, env)
+
+      expect(batch.retried).toContain('msg-1')
+      expect(sent).toHaveLength(1)
+      expect(sent[0]!.message).toMatchObject({
+        message_type: 'work.due',
+        duty: 'feedback_deadline',
+        entity_id: completedEventBody.interview.id,
+      })
+      expect(sent[0]!.options).toEqual({ delaySeconds: 15 * 60 })
+    })
+
+    it('does not send a feedback_deadline message on later attempts', async function run() {
+      const sent: unknown[] = []
+      const recordingStop = {
+        processStopHandoff: vi.fn(async () => 'processed' as const),
+        sweepStopHandoffs: vi.fn(async () => [] as string[]),
+        sweepOverdueRecordings: vi.fn(async () => 0),
+      }
+      const { worker } = createTestWorker({ recordingStop })
+      const batch = createMockBatch([createMockMessage('msg-1', completedEventBody, 2)])
+      const env = {
+        ...createMockEnvWithFeedback(createMockFeedbackWorkflow()),
+        NOTIFICATION_QUEUE: {
+          async send(message: unknown) {
+            sent.push(message)
+          },
+        } as unknown as Queue<NotificationTransportMessage>,
+      }
+
+      await worker.queue(batch, env)
+
+      expect(sent).toHaveLength(0)
+    })
+
+    it('still processes the completed event when the deadline send fails', async function run() {
+      const recordingStop = {
+        processStopHandoff: vi.fn(async () => 'processed' as const),
+        sweepStopHandoffs: vi.fn(async () => [] as string[]),
+        sweepOverdueRecordings: vi.fn(async () => 0),
+      }
+      const { worker } = createTestWorker({ recordingStop })
+      const feedbackWorkflow = createMockFeedbackWorkflow()
+      const batch = createMockBatch([createMockMessage('msg-1', completedEventBody, 1)])
+      const env = {
+        ...createMockEnvWithFeedback(feedbackWorkflow),
+        NOTIFICATION_QUEUE: {
+          async send() {
+            throw new Error('queue down')
+          },
+        } as unknown as Queue<NotificationTransportMessage>,
+      }
+
+      await worker.queue(batch, env)
+
+      expect(batch.acked).toContain('msg-1')
+      expect(feedbackWorkflow.createBatch).toHaveBeenCalledTimes(1)
+    })
+
     it('interview.completed idempotency - duplicate events trigger same workflow instance', async function run() {
       const { worker } = createTestWorker()
       const feedbackWorkflow = createMockFeedbackWorkflow()
@@ -832,6 +909,34 @@ describe('notification-orchestrator scheduled handler', function scheduledHandle
     expect(recordingStop.markFeedbackTriggered).toHaveBeenCalledWith(completedEventBody.interview.id)
   })
 
+  it('sweep still starts feedback when every delayed send fails', async function run() {
+    const markFeedbackTriggered = vi.fn(async () => {})
+    const recordingStop = {
+      processStopHandoff: vi.fn(async () => 'processed' as const),
+      sweepStopHandoffs: vi.fn(async () => [] as string[]),
+      sweepOverdueRecordings: vi.fn(async () => 0),
+      listHandoffsAwaitingFeedback: vi.fn(async () => ['int-lost']),
+      markFeedbackTriggered,
+    }
+    const { worker } = createTestWorker({ recordingStop })
+    const feedbackWorkflow = createMockFeedbackWorkflow()
+    const env = {
+      ...createMockEnvWithFeedback(feedbackWorkflow),
+      NOTIFICATION_QUEUE: {
+        async send() {
+          throw new Error('queue down')
+        },
+      } as unknown as Queue<NotificationTransportMessage>,
+    }
+
+    await worker.scheduled({ scheduledTime: Date.now(), cron: '0 * * * *', noRetry() {} } as never, env)
+
+    expect(feedbackWorkflow.createBatch).toHaveBeenCalledWith([
+      { id: 'feedback-v1-int-lost', params: { interview_id: 'int-lost', schema_version: 1 } },
+    ])
+    expect(markFeedbackTriggered).toHaveBeenCalledWith('int-lost')
+  })
+
   it('records a feedback failure in the sweep and still runs the overdue sweep', async function run() {
     const recordFeedbackFailure = vi.fn(async () => {})
     const recordingStop = {
@@ -885,6 +990,133 @@ describe('notification-orchestrator scheduled handler', function scheduledHandle
     })
   })
 
+})
+
+describe('Story 5.15 raw artifact retention and privacy cleanup', function artifactRetentionSuite() {
+  const interviewId = '22222222-2222-4222-8222-222222222222'
+  const userId = '44444444-4444-4444-8444-444444444444'
+  const recordingArtifactId = '55555555-5555-4555-8555-555555555555'
+  const recordingKey = `interviews/${interviewId}/recording/${recordingArtifactId}`
+
+  it('scheduled handler clears expired artifacts and deletes their R2 objects', async function run() {
+    const bucket = createMockR2Bucket([recordingKey])
+    const { worker, logs } = createTestWorker({
+      queryRowsBySqlIncludes: {
+        'from interview_artifacts': [
+          {
+            id: recordingArtifactId,
+            interview_id: interviewId,
+            artifact_kind: 'playback_recording',
+            object_key: recordingKey,
+          },
+        ],
+        'update interview_artifacts': [{ id: recordingArtifactId }],
+      },
+    })
+
+    const env = { ...createMockEnv(), RECORDINGS_BUCKET: bucket.bucket }
+
+    await worker.scheduled({ scheduledTime: Date.now(), cron: '*/5 * * * *', noRetry() {} }, env)
+
+    expect(bucket.delete).toHaveBeenCalledWith(recordingKey)
+    const sweepLog = logs.logs.find(
+      (call): call is unknown[] =>
+        Array.isArray(call) && call[0] === '[artifact-retention] scheduled_sweep_completed',
+    )
+    expect(sweepLog).toBeDefined()
+    expect(sweepLog![1]).toMatchObject({
+      scannedArtifacts: 1,
+      recordingDeletions: 1,
+      clearedRows: 1,
+      failures: 0,
+    })
+  })
+
+  it('scheduled handler skips the sweep gracefully when no artifact bucket is configured', async function run() {
+    const { worker, logs } = createTestWorker()
+    const env = createMockEnv()
+
+    await worker.scheduled({ scheduledTime: Date.now(), cron: '*/5 * * * *', noRetry() {} }, env)
+
+    expect(logs.errors.find((entry) => entry.event === 'artifact_retention_sweep_failed')).toBeUndefined()
+  })
+
+  it('queue handler processes account.privacy_cleanup_requested and clears participant artifacts', async function run() {
+    const bucket = createMockR2Bucket([recordingKey])
+    const { worker, logs } = createTestWorker({
+      queryRowsBySqlIncludes: {
+        'from interviews': [{ id: interviewId }],
+        'from interview_artifacts': [
+          {
+            id: recordingArtifactId,
+            interview_id: interviewId,
+            artifact_kind: 'playback_recording',
+            object_key: recordingKey,
+          },
+        ],
+        'update interview_artifacts': [{ id: recordingArtifactId }],
+      },
+    })
+
+    const env = { ...createMockEnv(), RECORDINGS_BUCKET: bucket.bucket }
+
+    const batch = createMockBatch([
+      createMockMessage('msg-1', {
+        event_type: 'account.privacy_cleanup_requested',
+        event_id: '11111111-1111-4111-8111-111111111111',
+        idempotency_key: `account.privacy_cleanup_requested:${userId}`,
+        occurred_at: '2026-06-01T00:00:00.000Z',
+        user_id: userId,
+      }),
+    ])
+
+    await worker.queue(batch, env)
+
+    expect(batch.acked).toContain('msg-1')
+    expect(batch.retried).toHaveLength(0)
+    expect(bucket.delete).toHaveBeenCalledWith(recordingKey)
+
+    const cleanupLog = logs.logs.find(
+      (call): call is unknown[] =>
+        Array.isArray(call) && call[0] === '[artifact-retention] privacy_cleanup_completed',
+    )
+    expect(cleanupLog).toBeDefined()
+    expect(cleanupLog![1]).toMatchObject({
+      scannedInterviews: 1,
+      scannedArtifacts: 1,
+      recordingDeletions: 1,
+      clearedRows: 1,
+      failures: 0,
+    })
+  })
+
+  it('queue handler logs and acks when no artifact bucket is configured for privacy cleanup', async function run() {
+    const { worker, logs } = createTestWorker({
+      queryRowsBySqlIncludes: {
+        'from interviews': [{ id: interviewId }],
+      },
+    })
+
+    const env = createMockEnv()
+
+    const batch = createMockBatch([
+      createMockMessage('msg-1', {
+        event_type: 'account.privacy_cleanup_requested',
+        event_id: '11111111-1111-4111-8111-111111111111',
+        idempotency_key: `account.privacy_cleanup_requested:${userId}`,
+        occurred_at: '2026-06-01T00:00:00.000Z',
+        user_id: userId,
+      }),
+    ])
+
+    await worker.queue(batch, env)
+
+    expect(batch.acked).toContain('msg-1')
+    expect(logs.errors).toHaveLength(1)
+    expect(logs.errors[0]).toMatchObject({
+      event: 'artifact_retention.privacy_cleanup_not_configured',
+    })
+  })
 })
 
 describe('createNotificationWorker factory', function factorySuite() {
@@ -1320,16 +1552,22 @@ function createTestWorker(options?: {
     processStopHandoff: (interviewId: string) => Promise<'processed' | 'no_handoff' | 'retry'>
     sweepStopHandoffs: (input: { olderThan: string; limit: number }) => Promise<string[]>
     sweepOverdueRecordings: (input: { maxAgeSeconds: number; limit: number }) => Promise<number>
+    closeOverdueRecordingsForInterview?: (input: {
+      interviewId: string
+      maxAgeSeconds: number
+    }) => Promise<unknown>
     listHandoffsAwaitingFeedback?: (input: {
       processedBefore: string
       unprocessedBefore: string
       limit: number
     }) => Promise<string[]>
     markFeedbackTriggered?: (interviewId: string) => Promise<void>
+    isFeedbackTriggered?: (interviewId: string) => Promise<boolean>
     recordFeedbackFailure?: (interviewId: string) => Promise<void>
   }
   recordingStart?: {
-    sweepStalePendingClaims: (input: { limit: number }) => Promise<number>
+    sweepStalePendingClaims?: (input: { limit: number }) => Promise<number>
+    ensureRecordingStarted?: (interviewId: string) => Promise<string>
   }
 }) {
   const queueSentMessages: NotificationTransportMessage[] = []
@@ -1403,7 +1641,7 @@ function createTestWorker(options?: {
           }) as never
       : undefined,
     createRecordingStartSweeper: options?.recordingStart
-      ? () => options.recordingStart
+      ? () => options.recordingStart as never
       : undefined,
   })
 
@@ -1487,6 +1725,24 @@ function createMockEnv(queue: Queue<NotificationTransportMessage> = createMockQu
   }
 }
 
+function createMockR2Bucket(existingKeys: readonly string[] = []) {
+  const objects = new Set(existingKeys)
+  const head = vi.fn(async (key: string) =>
+    objects.has(key) ? { size: 10, httpEtag: '"etag"', httpMetadata: {}, customMetadata: {} } : null,
+  )
+  const deleteFn = vi.fn(async (key: string) => {
+    objects.delete(key)
+  })
+  const put = vi.fn(async () => {})
+  const get = vi.fn(async () => null)
+
+  return {
+    bucket: { head, delete: deleteFn, put, get } as unknown as R2Bucket,
+    head,
+    delete: deleteFn,
+  }
+}
+
 function createMockFeedbackWorkflow() {
   const createBatch = vi.fn(async () => {})
   return {
@@ -1504,3 +1760,217 @@ function createMockEnvWithFeedback(
     FEEDBACK_WORKFLOW: feedbackWorkflow,
   }
 }
+
+describe('work.due messages', function workDueSuite() {
+  const interviewId = '33333333-3333-4333-8333-333333333333'
+  const dueAt = new Date(Date.now() - 1000).toISOString()
+
+  function workDue(duty: string, due = dueAt) {
+    return {
+      message_type: 'work.due',
+      idempotency_key: `${duty}:${interviewId}`,
+      duty,
+      entity_id: interviewId,
+      due_at: due,
+    }
+  }
+
+  function recordingQueue(sent: Array<{ message: unknown; options: unknown }>) {
+    return {
+      ...createMockEnv(),
+      NOTIFICATION_QUEUE: {
+        async send(message: unknown, options: unknown) {
+          sent.push({ message, options })
+        },
+      } as unknown as Queue<NotificationTransportMessage>,
+    }
+  }
+
+  const baseStop = {
+    processStopHandoff: vi.fn(async () => 'no_handoff' as const),
+    sweepStopHandoffs: vi.fn(async () => [] as string[]),
+    sweepOverdueRecordings: vi.fn(async () => 0),
+  }
+
+  it('closes the overdue recording for the interview and acks', async function run() {
+    const close = vi.fn(async () => ({ outcome: 'closed' }))
+    const { worker } = createTestWorker({
+      recordingStop: { ...baseStop, closeOverdueRecordingsForInterview: close },
+      recordingStart: {},
+    })
+    const batch = createMockBatch([createMockMessage('msg-1', workDue('recording_overdue'))])
+    await worker.queue(batch, createMockEnv())
+    expect(close).toHaveBeenCalledWith({ interviewId, maxAgeSeconds: 3600 })
+    expect(batch.acked).toContain('msg-1')
+  })
+
+  it('re-sends an early overdue message with the remaining delay', async function run() {
+    const sent: Array<{ message: unknown; options: unknown }> = []
+    const close = vi.fn(async () => ({ outcome: 'early', dueAtMs: Date.now() + 120_000 }))
+    const { worker } = createTestWorker({
+      recordingStop: { ...baseStop, closeOverdueRecordingsForInterview: close },
+      recordingStart: {},
+    })
+    const batch = createMockBatch([createMockMessage('msg-1', workDue('recording_overdue'))])
+    await worker.queue(batch, recordingQueue(sent))
+    expect(sent).toHaveLength(1)
+    expect(sent[0]!.message).toMatchObject({ duty: 'recording_overdue', entity_id: interviewId })
+    expect(sent[0]!.options).toMatchObject({ delaySeconds: expect.any(Number) })
+    expect((sent[0]!.options as { delaySeconds: number }).delaySeconds).toBeGreaterThan(100)
+    expect(batch.acked).toContain('msg-1')
+  })
+
+  it('releases a stale start claim through ensureRecordingStarted', async function run() {
+    const ensure = vi.fn(async () => 'started')
+    const { worker } = createTestWorker({
+      recordingStop: baseStop,
+      recordingStart: { ensureRecordingStarted: ensure },
+    })
+    const batch = createMockBatch([createMockMessage('msg-1', workDue('start_claim_stale'))])
+    await worker.queue(batch, createMockEnv())
+    expect(ensure).toHaveBeenCalledWith(interviewId)
+    expect(batch.acked).toContain('msg-1')
+  })
+
+  it('retries the message when closing the recording failed', async function run() {
+    const { worker } = createTestWorker({
+      recordingStop: {
+        ...baseStop,
+        closeOverdueRecordingsForInterview: vi.fn(async () => ({ outcome: 'failed' })),
+      },
+      recordingStart: {},
+    })
+    const batch = createMockBatch([createMockMessage('msg-1', workDue('recording_overdue'))])
+    await worker.queue(batch, createMockEnv())
+    expect(batch.retried).toContain('msg-1')
+  })
+
+  describe('feedback duties', function feedbackDutySuite() {
+    const dueNow = new Date(Date.now() - 1000).toISOString()
+
+    it('feedback_deadline with the marker set is a no-op', async function run() {
+      const markFeedbackTriggered = vi.fn(async () => {})
+      const feedbackWorkflow = createMockFeedbackWorkflow()
+      const { worker } = createTestWorker({
+        recordingStop: { ...baseStop, isFeedbackTriggered: async () => true, markFeedbackTriggered },
+        recordingStart: {},
+      })
+      const batch = createMockBatch([createMockMessage('msg-1', workDue('feedback_deadline', dueNow))])
+      await worker.queue(batch, createMockEnvWithFeedback(feedbackWorkflow))
+      expect(feedbackWorkflow.createBatch).not.toHaveBeenCalled()
+      expect(markFeedbackTriggered).not.toHaveBeenCalled()
+      expect(batch.acked).toContain('msg-1')
+    })
+
+    it('feedback_deadline with the marker unset starts feedback once and sets the marker', async function run() {
+      const markFeedbackTriggered = vi.fn(async () => {})
+      const feedbackWorkflow = createMockFeedbackWorkflow()
+      const { worker } = createTestWorker({
+        recordingStop: { ...baseStop, isFeedbackTriggered: async () => false, markFeedbackTriggered },
+        recordingStart: {},
+      })
+      const batch = createMockBatch([createMockMessage('msg-1', workDue('feedback_deadline', dueNow))])
+      await worker.queue(batch, createMockEnvWithFeedback(feedbackWorkflow))
+      expect(feedbackWorkflow.createBatch).toHaveBeenCalledTimes(1)
+      expect(markFeedbackTriggered).toHaveBeenCalledWith(interviewId)
+      expect(batch.acked).toContain('msg-1')
+    })
+
+    it('feedback_deadline retries the message when starting feedback fails', async function run() {
+      const feedbackWorkflow = createMockFeedbackWorkflow()
+      vi.mocked(feedbackWorkflow.createBatch).mockRejectedValueOnce(new Error('workflows down'))
+      const { worker } = createTestWorker({
+        recordingStop: {
+          ...baseStop,
+          isFeedbackTriggered: async () => false,
+          markFeedbackTriggered: vi.fn(async () => {}),
+        },
+        recordingStart: {},
+      })
+      const batch = createMockBatch([createMockMessage('msg-1', workDue('feedback_deadline', dueNow))])
+      await worker.queue(batch, createMockEnvWithFeedback(feedbackWorkflow))
+      expect(batch.retried).toContain('msg-1')
+    })
+
+    it('feedback_deadline re-sends an early message with the remaining delay', async function run() {
+      const sent: Array<{ message: unknown; options: unknown }> = []
+      const feedbackWorkflow = createMockFeedbackWorkflow()
+      const { worker } = createTestWorker({
+        recordingStop: { ...baseStop, isFeedbackTriggered: async () => false },
+        recordingStart: {},
+      })
+      const early = new Date(Date.now() + 300_000).toISOString()
+      const batch = createMockBatch([createMockMessage('msg-1', workDue('feedback_deadline', early))])
+      await worker.queue(batch, { ...recordingQueue(sent), FEEDBACK_WORKFLOW: feedbackWorkflow })
+      expect(feedbackWorkflow.createBatch).not.toHaveBeenCalled()
+      expect(sent).toHaveLength(1)
+      expect((sent[0]!.options as { delaySeconds: number }).delaySeconds).toBeGreaterThan(290)
+    })
+
+    it('feedback_deadline retries the message when the early re-send fails', async function run() {
+      const { worker } = createTestWorker({
+        recordingStop: { ...baseStop, isFeedbackTriggered: async () => false },
+        recordingStart: {},
+      })
+      const early = new Date(Date.now() + 300_000).toISOString()
+      const batch = createMockBatch([createMockMessage('msg-1', workDue('feedback_deadline', early))])
+      await worker.queue(batch, {
+        ...createMockEnv(),
+        NOTIFICATION_QUEUE: {
+          async send() {
+            throw new Error('queue down')
+          },
+        } as unknown as Queue<NotificationTransportMessage>,
+      })
+      expect(batch.retried).toContain('msg-1')
+      expect(batch.acked).toHaveLength(0)
+    })
+
+    it('feedback_stale fences stale processing by id and restarts the workflow', async function run() {
+      const create = vi.fn(async () => ({}))
+      const { worker, queries } = createTestWorker({
+        recordingStop: baseStop,
+        recordingStart: {},
+        queryRowsBySqlIncludes: { 'AND id = $3': [{ id: interviewId, prior_attempt_id: 'a' }] },
+      })
+      const batch = createMockBatch([createMockMessage('msg-1', workDue('feedback_stale', dueNow))])
+      await worker.queue(batch, {
+        ...createMockEnv(),
+        FEEDBACK_WORKFLOW: { create } as unknown as Workflow<FeedbackWorkflowPayload>,
+      })
+      expect(create).toHaveBeenCalledTimes(1)
+      expect(queries.some((q) => q.text.includes('AND id = $3'))).toBe(true)
+      expect(batch.acked).toContain('msg-1')
+    })
+
+    it('feedback_stale re-sends with the remaining delay when the heartbeat was refreshed', async function run() {
+      const sent: Array<{ message: unknown; options: unknown }> = []
+      const heartbeat = new Date(Date.now() - 60_000).toISOString()
+      const { worker } = createTestWorker({
+        recordingStop: baseStop,
+        recordingStart: {},
+        queryRowsBySqlIncludes: {
+          'SELECT feedback_status, feedback_processing_heartbeat_at': [
+            { feedback_status: 'processing', feedback_processing_heartbeat_at: heartbeat },
+          ],
+        },
+      })
+      const batch = createMockBatch([createMockMessage('msg-1', workDue('feedback_stale', dueNow))])
+      await worker.queue(batch, {
+        ...recordingQueue(sent),
+        FEEDBACK_WORKFLOW: { create: vi.fn() } as unknown as Workflow<FeedbackWorkflowPayload>,
+      })
+      expect(sent).toHaveLength(1)
+      expect(sent[0]!.message).toMatchObject({ duty: 'feedback_stale', entity_id: interviewId })
+      expect((sent[0]!.options as { delaySeconds: number }).delaySeconds).toBeGreaterThan(0)
+    })
+  })
+
+  it('acks an unknown duty as an invalid schema', async function run() {
+    const { worker, logs } = createTestWorker()
+    const batch = createMockBatch([createMockMessage('msg-1', workDue('unknown_duty'))])
+    await worker.queue(batch, createMockEnv())
+    expect(batch.acked).toContain('msg-1')
+    expect(logs.errors[0]?.event).toBe('notification_orchestrator.invalid_schema')
+  })
+})

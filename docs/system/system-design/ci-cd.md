@@ -26,7 +26,7 @@ GitHub Actions provides the quality gate and one ordered deployment path for bot
 | Concern | Owner |
 |---|---|
 | Neon project, role (`mako_app`), and database | `scripts/bootstrap.sh` (one-time, per environment, idempotent) |
-| Hyperdrive config (direct Neon origin, caching max-age 60 / swr 15, connection limit 20) | `scripts/bootstrap.sh` |
+| Hyperdrive config (direct Neon origin, query caching disabled, connection limit 20) | `scripts/bootstrap.sh` (creates the config and converges the cache policy on every run) |
 | Queues `notification-orchestration` / `-dlq` | `scripts/bootstrap.sh` (queues exist before the first orchestrator deploy) |
 | R2 buckets `mako-recordings` / `mako-screenshots` (enam) + 30-day lifecycle rules | `scripts/bootstrap.sh` |
 | Email Sending subdomain with `preview_enabled=false`, `drop_suppressed_recipients=false`, and readiness poll | `scripts/bootstrap.sh` |
@@ -34,7 +34,7 @@ GitHub Actions provides the quality gate and one ordered deployment path for bot
 | Backend Worker-level `redact_query_string` | `scripts/ensure-redact-query-string.sh` post-deploy step (Wrangler config limitation) |
 | Worker runtime secrets | Wrangler synchronization before deployment |
 
-`scripts/bootstrap.sh` is idempotent: run it against an already-provisioned environment and every existing resource is detected and skipped (exit 0). It never handles secret values; it prints resource IDs (Hyperdrive ID) and, for a newly created Neon role only, the `DATABASE_URL` to paste into GitHub secrets. Resetting an existing role's password would invalidate the live `DATABASE_URL`, so the bootstrap skips the password path on already-provisioned environments.
+`scripts/bootstrap.sh` is idempotent: run it against an already-provisioned environment and existing resources are detected while mutable policies (including cache-disabled Hyperdrive reads) are converged without creating duplicates. It never handles secret values; it prints resource IDs (Hyperdrive ID) and, for a newly created Neon role only, the `DATABASE_URL` to add to the environment's Doppler config. Resetting an existing role's password would invalidate the live `DATABASE_URL`, so the bootstrap skips the password path on already-provisioned environments.
 
 ### GitHub Environment Configuration
 
@@ -44,6 +44,12 @@ Both GitHub Environments are required:
 
 The environments use the same keys with environment-specific values. Staging and production use separate Cloudflare accounts, Neon projects, URLs, and Email Sending domains.
 
+#### Doppler
+
+Doppler is the source of truth for every key in the tables below. The `stg` config syncs to the `staging` GitHub Environment and the `prd` config syncs to the `production` GitHub Environment, through one Doppler GitHub Actions sync per config. Do not edit the values in GitHub: the sync is one-way, and Doppler overwrites them.
+
+Each sync must have **Sync unmasked secrets as variables** turned on. Set the keys in the Non-secret Variables table to unmasked visibility in Doppler, so they arrive as GitHub Variables (`vars.*`). Keep every key in the Secrets tables masked, so they arrive as GitHub Secrets (`secrets.*`). A key with the wrong visibility arrives under the wrong name, and the workflow reads it as empty.
+
 #### Secrets
 
 Provisioning and bootstrap credentials:
@@ -51,7 +57,7 @@ Provisioning and bootstrap credentials:
 | Secret | Purpose |
 |---|---|
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare account ID for the selected environment |
-| `CLOUDFLARE_API_TOKEN` | The single environment-scoped CI token used by the bootstrap script and Wrangler; it must cover Workers, Queues, R2, Hyperdrive, Workflows, and Email Sending (zone) edit permissions and is never exposed to Worker runtime code |
+| `CLOUDFLARE_API_TOKEN` | The single environment-scoped CI token used by the bootstrap script and Wrangler; it must cover Workers, Queues, R2, Hyperdrive, Workflows, and Email Sending (zone) edit permissions, plus Workers Routes (zone) edit on the custom-domain zone when `FRONTEND_CUSTOM_DOMAIN` or `BACKEND_CUSTOM_DOMAIN` is set and is never exposed to Worker runtime code |
 | `NEON_API_KEY` | Required Neon API key used by `scripts/bootstrap.sh` to create the environment's project, role, and database |
 | `NEON_ORG_ID` | Neon organization that owns the environment's project |
 
@@ -68,7 +74,7 @@ Application and runtime values:
 | `BETTER_AUTH_TRUSTED_ORIGINS` | Comma-separated origins accepted by Better Auth |
 | `VITE_AUTH_BASE_URL` | Required backend origin baked into the frontend build; it must identify the selected environment's backend |
 | `CLOUDFLARE_REALTIMEKIT_APP_ID` | RealtimeKit application belonging to the selected Cloudflare account |
-| `REALTIMEKIT_WEBHOOK_PUBLIC_KEY_URL` | Not a secret and not set by the secret scripts: a plain-text `vars` binding in `apps/backend-rest/wrangler.jsonc` (`https://api.realtime.cloudflare.com/.well-known/webhooks.json`) used to verify RealtimeKit webhook signatures |
+| `REALTIMEKIT_WEBHOOK_PUBLIC_KEY_URL` | Not a secret and not stored in Doppler: a plain-text `vars` binding in `apps/backend-rest/wrangler.jsonc` (`https://api.realtime.cloudflare.com/.well-known/webhooks.json`) used to verify RealtimeKit webhook signatures |
 | `STRIPE_SECRET_KEY` | Environment-specific Stripe secret key; optional in staging until payment testing, required in production |
 | `STRIPE_WEBHOOK_SECRET` | Stripe webhook signing secret; optional in staging until webhook testing, required in production |
 | `VITE_STRIPE_PUBLISHABLE_KEY` | Stripe publishable key baked into the frontend build |
@@ -81,12 +87,15 @@ Application and runtime values:
 |---|---|---|
 | `EMAIL_SENDING_ZONE_ID` | Cloudflare zone containing the environment's sending domain | 32-character zone ID |
 | `EMAIL_SENDING_DOMAIN` | Environment-specific sending domain, created by `scripts/bootstrap.sh` in that zone | `mail.staging.example.com` |
-| `AUTH_EMAIL_VERIFICATION_ENFORCED` | Controls both backend Better Auth enforcement and the frontend signup flow for the selected environment | Exact string `true` or `false` |
+| `FRONTEND_CUSTOM_DOMAIN` | Custom domain the frontend Worker deploys to (`wrangler deploy --domain`); required in production, optional in staging | `makocode.app` |
+| `BACKEND_CUSTOM_DOMAIN` | Custom domain the backend Worker deploys to (`wrangler deploy --domain`); required in production, optional in staging | `api.makocode.app` |
 
 The committed Wrangler config derives `AUTH_EMAIL_FROM` as `noreply@${EMAIL_SENDING_DOMAIN}` (CI renders it into the committed `noreply@example.invalid` placeholder), exposes it to `backend-rest` as a non-secret plain-text binding, and restricts the `EMAIL` binding's sender allowlist to that address. `AUTH_EMAIL_FROM` is not stored in GitHub.
 
 
-The committed local Wrangler default for `AUTH_EMAIL_VERIFICATION_ENFORCED` is `false`. The application workflow renders the same validated value into the backend binding and maps it to the frontend build as `VITE_AUTH_EMAIL_VERIFICATION_ENFORCED`; both consumers accept only exact lowercase `true` or `false`. When false, the frontend retains the existing immediate-authentication signup behavior. Deployment A keeps the GitHub Environment variable at `false` while infrastructure, binding parity, controlled delivery, and redaction preservation are proven. Deployment B changes the variable to `true` in staging first so backend enforcement and frontend verification navigation switch together, completes staging verification, and only then changes production to `true`.
+When the custom-domain variables are set, `BETTER_AUTH_URL` and `VITE_AUTH_BASE_URL` use `https://<BACKEND_CUSTOM_DOMAIN>` and `BETTER_AUTH_TRUSTED_ORIGINS` uses `https://<FRONTEND_CUSTOM_DOMAIN>`. Production uses `makocode.app` (frontend) and `api.makocode.app` (backend).
+
+The backend always requires email verification before an email-and-password sign-in. No environment setting turns it off.
 
 Operator prerequisites that GitHub cannot establish are: the zone is authoritative in Cloudflare DNS and contains the sending domain, `CLOUDFLARE_API_TOKEN` has Email Sending edit permission, and the account plan permits the intended recipients.
 
@@ -98,21 +107,21 @@ Pre-deploy synchronization is part of the bootstrap contract, not a post-deploy 
 
 ### Setup and Deployment Runbook
 
-1. Create both required GitHub Environments and apply their branch restrictions.
-2. Copy the matching template (`cp .env.staging.example .env.staging` or `cp .env.production.example .env.production`), fill it, then run `make bootstrap-staging .env.staging` or `make bootstrap-production .env.production`. The target exports the file into the one-time idempotent bootstrap, which creates/verifies the Neon project, Hyperdrive config, queues, R2 buckets with lifecycle rules, and Email Sending domain.
-3. On a fresh Neon project, paste the `DATABASE_URL` the bootstrap prints back into the same gitignored file, re-run bootstrap (it creates the Hyperdrive config from that direct URI — Hyperdrive itself provides pooling, so no separate pooled URI is needed), set `HYPERDRIVE_ID` from the summary, then run `make envs-staging .env.staging` or `make envs-production .env.production`. That uploads every known GitHub secret and the three non-secret environment variables.
+1. Create both required GitHub Environments and apply their branch restrictions. Connect the Doppler `stg` and `prd` configs to them as described in [Doppler](#doppler).
+2. Fill the environment's Doppler config, then run `make bootstrap-staging` or `make bootstrap-production`. The target runs the one-time idempotent bootstrap under `doppler run`, which creates/verifies the Neon project, Hyperdrive config, queues, R2 buckets with lifecycle rules, and Email Sending domain. Set `DOPPLER_STAGING_CONFIG` or `DOPPLER_PRODUCTION_CONFIG` to use a config name other than `stg` or `prd`.
+3. On a fresh Neon project, add the `DATABASE_URL` the bootstrap prints to the Doppler config, re-run bootstrap (it creates the Hyperdrive config from that direct URI — Hyperdrive itself provides pooling, so no separate pooled URI is needed), then set `HYPERDRIVE_ID` in Doppler from the summary. Doppler syncs the values to GitHub.
 4. Grant the single `CLOUDFLARE_API_TOKEN` only the account and zone permissions needed by the bootstrap script and Wrangler. Keep `CLOUDFLARE_RUNTIME_API_TOKEN` least-privileged for runtime calls.
-5. Set `AUTH_EMAIL_VERIFICATION_ENFORCED=false` until Email Service delivery is verified.
-6. Run migrations once per fresh environment (`pnpm db:migrate` with the environment's `DATABASE_URL`).
-7. Merge to `staging` or `main`, or dispatch `.github/workflows/deploy.yml` from the matching branch and environment. Do not dispatch the reusable workflows directly.
-8. Observe one run in this order: environment guard → migrations → notification-orchestrator → backend-rest (+ redaction reassert) → greedy-matcher → frontend.
+5. Run migrations once per fresh environment (`pnpm db:migrate` with the environment's `DATABASE_URL`).
+6. Merge to `staging` or `main`, or dispatch `.github/workflows/deploy.yml` from the matching branch and environment. Do not dispatch the reusable workflows directly.
+7. Observe one run in this order: environment guard → migrations → notification-orchestrator → backend-rest (+ redaction reassert) → greedy-matcher → frontend.
 
-### Email Verification Deployment Gate
+### Email Verification Readiness
 
-- **Deployment A (`AUTH_EMAIL_VERIFICATION_ENFORCED=false`)**: run `scripts/bootstrap.sh` (provisions Email Service and verifies readiness), then deploy the bindings, verify `preview_enabled=false` and `drop_suppressed_recipients=false`, validate Cloudflare-managed DNS and sender restrictions, perform a controlled staging send, and confirm the post-deploy redaction reassert ran.
-- **Deployment B (`AUTH_EMAIL_VERIFICATION_ENFORCED=true`)**: the same application workflow enables backend enforcement and builds the frontend verification flow from the same validated value, then verifies the complete signup/verification/login flow in staging before promoting the contract to production and running the controlled canary.
+The backend always requires email verification, so new users cannot finish sign-up until the environment's Email Sending domain delivers mail. Before the first deploy to an environment:
 
-The application pipeline is not independently ordered by an operator: `.github/workflows/deploy.yml` establishes the job ordering. The operator controls only the false-to-true environment-variable promotion after Deployment A evidence passes. Rollback changes `AUTH_EMAIL_VERIFICATION_ENFORCED` back to `false` and redeploys both backend and frontend behavior together while leaving proven Email Service infrastructure in place.
+- Run `scripts/bootstrap.sh`. It provisions the Email Sending domain and polls until the domain reports enabled.
+- Verify `preview_enabled=false` and `drop_suppressed_recipients=false`, the Cloudflare-managed DNS records, and the sender allowlist.
+- After the deploy, sign up with a controlled inbox, open the verification link, and sign in. Confirm the post-deploy redaction reassert ran.
 
 ### Terraform Retirement
 
@@ -120,12 +129,12 @@ The Terraform stack was removed from the repository; `scripts/bootstrap.sh` plus
 
 ### Troubleshooting
 
-- **Missing configuration**: confirm the value exists in the selected GitHub Environment, including required `NEON_API_KEY`, `HYPERDRIVE_ID`, `VITE_AUTH_BASE_URL`, and all three non-secret variables.
+- **Missing configuration**: confirm the value exists in the Doppler config and that its masked/unmasked visibility matches its table, then confirm it synced to the selected GitHub Environment, including required `NEON_API_KEY`, `HYPERDRIVE_ID`, `VITE_AUTH_BASE_URL`, and the non-secret variables (`FRONTEND_CUSTOM_DOMAIN` and `BACKEND_CUSTOM_DOMAIN` in production).
 - **Manual deployment rejected**: dispatch from `staging` with `staging`, or from `main` with `production`.
 - **Email Sending not ready**: inspect Email Sending domain/DNS state; re-run `scripts/bootstrap.sh` (its readiness poll is part of every run). Do not start the backend deployment until the domain reports enabled.
 - **Wrangler authentication failure**: verify `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` belong to the same selected environment.
 - **Worker runtime authentication failure**: verify pre-deploy synchronization used `CLOUDFLARE_RUNTIME_API_TOKEN` for the Worker secret named `CLOUDFLARE_API_TOKEN`.
-- **Backend runtime configuration failure**: verify Hyperdrive rendering and the required Better Auth, Stripe, Email, and enforcement bindings.
+- **Backend runtime configuration failure**: verify Hyperdrive rendering and the required Better Auth, Stripe, and Email bindings.
 - **Frontend auth failure**: verify `VITE_AUTH_BASE_URL` points to the selected environment's deployed backend.
 - **Redaction reassert failure**: `scripts/ensure-redact-query-string.sh` failed to set/verify `redact_query_string`; stop promotion, inspect the script error, and rerun the backend deploy job. Do not bypass the redaction step.
 

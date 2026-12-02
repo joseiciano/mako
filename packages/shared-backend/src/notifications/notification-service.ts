@@ -1,4 +1,5 @@
 import type {
+  AccountPrivacyCleanupRequestedEvent,
   InterviewCancelledEvent,
   InterviewCompletedEvent,
   InterviewCreatedEvent,
@@ -33,7 +34,8 @@ export class NotificationService {
       | InterviewCancelledEvent
       | InterviewCompletedEvent
       | InterviewMatchCreatedEvent
-      | InterviewPremiumBookedEvent,
+      | InterviewPremiumBookedEvent
+      | AccountPrivacyCleanupRequestedEvent,
   ): Promise<void> {
     const row: NotificationOutboxEventRow = {
       idempotency_key: event.idempotency_key,
@@ -79,7 +81,7 @@ export class NotificationService {
     interviewId: string
     idempotencyKey: string
     reminderDueAt: string
-  }): Promise<void> {
+  }): Promise<string> {
     const schedule: NotificationReminderScheduleRow = {
       id: this.createId(),
       interview_id: input.interviewId,
@@ -91,6 +93,7 @@ export class NotificationService {
     }
 
     await this.repository.createReminderSchedule(schedule)
+    return schedule.id
   }
 
   async listDueReminderSchedules(

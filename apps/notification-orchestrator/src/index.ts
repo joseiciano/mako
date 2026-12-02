@@ -6,13 +6,25 @@ import {
   type NotificationDeliveryPort,
   NotificationDispatchService,
   type NotificationDispatchServiceLogger,
+  type NotificationTransport,
   type NotificationTransportMessage,
+  processWorkDue,
+  sendWorkDue,
+  workDueTransportMessageSchema,
+  RECORDING_MAX_AGE_SECONDS,
   interviewCreatedEventSchema,
   interviewCancelledEventSchema,
   interviewMatchCreatedEventSchema,
   interviewCompletedEventSchema,
   interviewPremiumBookedEventSchema,
+  accountPrivacyCleanupRequestedEventSchema,
   reminderDueTransportMessageSchema,
+  ArtifactRetentionRepository,
+  ArtifactRetentionService,
+  type ArtifactRetentionServiceLogger,
+  resolveBatchLimit,
+  createArtifactStorage,
+  createR2BucketPort,
 } from '@mako/shared-backend'
 import { createPostgresConnectionPool, createSqlQuery, type SqlQueryExecutor } from '@mako/shared-backend'
 import {
@@ -32,6 +44,7 @@ import {
   type RecordingStopHandoffProcessor,
 } from './recording-stop'
 import { sweepRecordingFinalizations } from './workflows/recording-finalization-sweep'
+import { recoverStaleFeedbackForInterview, sweepStaleFeedbackProcessing } from './workflows/feedback-stale-processing-sweep'
 
 export { InterviewFeedbackWorkflow, feedbackWorkflowPayloadSchema }
 export { RecordingFinalizationWorkflow, recordingFinalizationPayloadSchema }
@@ -48,6 +61,22 @@ export type WorkerBindings = {
   CLOUDFLARE_ACCOUNT_ID?: string
   CLOUDFLARE_API_TOKEN?: string
   CLOUDFLARE_REALTIMEKIT_APP_ID?: string
+  /** Optional Cloudflare API base override (local fakes); unset uses api.cloudflare.com. */
+  CLOUDFLARE_API_BASE_URL?: string
+  /** Workers AI binding used by Story 5.16 transcription and Story 5.17 analysis. */
+  AI?: Ai
+  /**
+   * Optional AI Gateway base URL for Story 5.17 feedback analysis (same
+   * binding/derivation as the Story 4.3 AI chat responder in backend-rest;
+   * see `docs/infrastructure/backend.md`). Unlike AI chat, the feedback
+   * analysis adapter requires a configured gateway and has no direct-call
+   * fallback.
+   */
+  AI_GATEWAY_BASE_URL?: string
+  /** Raw media retention window in days (Story 5.15); production default is 30. */
+  ARTIFACT_RETENTION_DAYS?: string
+  /** Deterministic per-run batch limit for the scheduled retention sweep. */
+  ARTIFACT_CLEANUP_BATCH_LIMIT?: string
 }
 export type NotificationWorkerDependencies = {
   createPool: (connectionString: string) => {
@@ -70,11 +99,6 @@ export type NotificationWorkerDependencies = {
 // The queue allows 3 retries; after this many failed attempts the consumer
 // stops waiting on the provider and hands off to feedback anyway.
 const STOP_RETRY_ATTEMPTS_BEFORE_FEEDBACK = 3
-// Safety net only: the overdue sweep must never stop a live session. A session
-// lasts 60 minutes, so the threshold equals the 3,600 s ticket bound and is not
-// shortened. The sweep runs every 5 minutes, so a recording can overrun the
-// bound by up to one cron interval plus the created_at lag.
-const RECORDING_MAX_AGE_SECONDS = 3600
 // Unprocessed stop handoffs older than this still start feedback so feedback
 // does not depend on provider availability.
 const FEEDBACK_UNPROCESSED_AFTER_MS = 15 * 60_000
@@ -151,11 +175,25 @@ export function createNotificationWorker(dependencies: NotificationWorkerDepende
             })
           },
         }
+        const reminderTransport: NotificationTransport = {
+          async send(message, options) {
+            await env.NOTIFICATION_QUEUE.send(
+              message,
+              options ? { delaySeconds: options.delaySeconds } : undefined,
+            )
+          },
+        }
+        const workDueLogger = {
+          error(event: string, context: Record<string, unknown>) {
+            consoleLike.error(`notification_orchestrator.${event}`, context)
+          },
+        }
         const consumerService = new NotificationConsumerService(
           notificationService,
           undefined,
           consumerLogger,
           deliveryPort,
+          reminderTransport,
         )
 
         for (const message of batch.messages) {
@@ -190,6 +228,16 @@ export function createNotificationWorker(dependencies: NotificationWorkerDepende
               // Afterwards feedback proceeds anyway: it must not depend on
               // provider availability, and the scheduled sweep finishes the stop.
               const stopProcessor = buildRecordingStopProcessor(env, queryExecutor as SqlQueryExecutor)
+              if (stopProcessor && message.attempts === 1) {
+                // Backup for a failed feedback trigger; the hourly sweep covers a lost message.
+                const sentAtMs = Date.now()
+                await sendWorkDue(reminderTransport, workDueLogger, {
+                  duty: 'feedback_deadline',
+                  entityId: event.interview.id,
+                  dueAtMs: sentAtMs + FEEDBACK_UNPROCESSED_AFTER_MS,
+                  nowMs: sentAtMs,
+                })
+              }
               if (stopProcessor) {
                 let stopFailed = false
                 try {
@@ -229,9 +277,52 @@ export function createNotificationWorker(dependencies: NotificationWorkerDepende
             } else if (normalizedBody.event_type === 'interview.premium_booked') {
               const event = interviewPremiumBookedEventSchema.parse(normalizedBody)
               await consumerService.processInterviewPremiumBooked(event)
+            } else if (normalizedBody.event_type === 'account.privacy_cleanup_requested') {
+              const event = accountPrivacyCleanupRequestedEventSchema.parse(normalizedBody)
+              const artifactRetentionService = createArtifactRetentionService(
+                env,
+                queryExecutor as SqlQueryExecutor,
+                consoleLike,
+              )
+
+              if (!artifactRetentionService) {
+                consoleLike.error('artifact_retention.privacy_cleanup_not_configured')
+              } else {
+                const counters = await artifactRetentionService.runPrivacyCleanupForUser(event.user_id)
+                consoleLike.log('[artifact-retention] privacy_cleanup_completed', counters)
+              }
             } else if (normalizedBody.message_type === 'reminder.due') {
               const reminderMessage = reminderDueTransportMessageSchema.parse(normalizedBody)
               await consumerService.processReminderDue(reminderMessage)
+            } else if (normalizedBody.message_type === 'work.due') {
+              const workDueMessage = workDueTransportMessageSchema.parse(normalizedBody)
+              const stopProcessor = buildRecordingStopProcessor(env, queryExecutor as SqlQueryExecutor)
+              const startService = buildRecordingStartSweeper(env, queryExecutor as SqlQueryExecutor)
+              if (!stopProcessor || !startService) {
+                consoleLike.error('notification_orchestrator.work_due_not_configured', {
+                  message_id: message.id,
+                  duty: workDueMessage.duty,
+                })
+              } else {
+                await processWorkDue(workDueMessage, {
+                  recordingStop: stopProcessor,
+                  recordingStart: startService,
+                  feedback: {
+                    isFeedbackTriggered: (interviewId) => stopProcessor.isFeedbackTriggered(interviewId),
+                    async triggerFeedback(interviewId) {
+                      if (await triggerFeedbackWorkflow(env, interviewId)) {
+                        await stopProcessor.markFeedbackTriggered(interviewId)
+                      }
+                    },
+                    recoverStaleFeedback: (interviewId) =>
+                      recoverStaleFeedbackForInterview(env, queryExecutor as SqlQueryExecutor, interviewId),
+                  },
+                  transport: reminderTransport,
+                  logger: workDueLogger,
+                  now: () => Date.now(),
+                  maxAgeSeconds: RECORDING_MAX_AGE_SECONDS,
+                })
+              }
             } else {
               consoleLike.error('notification_orchestrator.invalid_message', {
                 message_id: message.id,
@@ -313,6 +404,14 @@ export function createNotificationWorker(dependencies: NotificationWorkerDepende
           })
         }
 
+        try {
+          await sweepStaleFeedbackProcessing(env, queryExecutor as SqlQueryExecutor, consoleLike)
+        } catch (err) {
+          consoleLike.error('feedback_stale_processing_sweep_failed', {
+            error_message: err instanceof Error ? err.message : String(err),
+          })
+        }
+
         const sweepStopProcessor = buildRecordingStopProcessor(env, queryExecutor as SqlQueryExecutor)
 
         try {
@@ -378,6 +477,24 @@ export function createNotificationWorker(dependencies: NotificationWorkerDepende
           })
         }
 
+        try {
+          const artifactRetentionService = createArtifactRetentionService(
+            env,
+            queryExecutor as SqlQueryExecutor,
+            consoleLike,
+          )
+
+          if (artifactRetentionService) {
+            const batchLimit = resolveBatchLimit(env.ARTIFACT_CLEANUP_BATCH_LIMIT)
+            const counters = await artifactRetentionService.runScheduledRetentionSweep(batchLimit)
+            consoleLike.log('[artifact-retention] scheduled_sweep_completed', counters)
+          }
+        } catch (err) {
+          consoleLike.error('artifact_retention_sweep_failed', {
+            error_message: err instanceof Error ? err.message : String(err),
+          })
+        }
+
         await dispatchService.dispatchPendingOutboxEvents(transport, 50)
         await dispatchService.enqueueDueReminders(transport)
       } finally {
@@ -406,6 +523,59 @@ const worker = createNotificationWorker({
 })
 
 export default worker
+
+// Story 5.15: isolated raw-artifact retention/cleanup service built on the
+// existing scheduled notification-orchestrator boundary rather than
+// unbounded R2 listing in request handlers. Returns null when neither bucket
+// binding is configured so callers can skip the sweep gracefully.
+function createArtifactRetentionService(
+  env: WorkerBindings,
+  queryExecutor: SqlQueryExecutor,
+  consoleLike: Pick<Console, 'error' | 'log'>,
+): ArtifactRetentionService | null {
+  const recordingsBucket = env.RECORDINGS_BUCKET
+  const screenshotsBucket = env.SCREENSHOTS_BUCKET
+
+  if (!recordingsBucket && !screenshotsBucket) {
+    return null
+  }
+
+  const storagePort = createArtifactStorage(
+    recordingsBucket ? createR2BucketPort(recordingsBucket) : null,
+    screenshotsBucket
+      ? createR2BucketPort(screenshotsBucket)
+      : noOpScreenshotBucketPort(),
+  )
+
+  const retentionLogger: ArtifactRetentionServiceLogger = {
+    error(event, context) {
+      consoleLike.error(`[artifact-retention] ${event}`, context)
+    },
+  }
+
+  return new ArtifactRetentionService(
+    new ArtifactRetentionRepository(queryExecutor),
+    storagePort,
+    undefined,
+    retentionLogger,
+  )
+}
+
+// Satisfies the screenshots bucket port contract when only the recordings
+// bucket is configured; no screenshot artifact can exist without a real
+// screenshots bucket, so this path is unreachable in practice.
+function noOpScreenshotBucketPort(): Parameters<typeof createArtifactStorage>[1] {
+  return {
+    async put() {},
+    async head() {
+      return null
+    },
+    async get() {
+      return null
+    },
+    async delete() {},
+  }
+}
 
 function isSchemaValidationError(error: unknown): boolean {
   if (

@@ -53,7 +53,19 @@ This document goes over all the tools we will be using for our backend services
 
 ## Environment Variables & Secrets
 
-The backend worker reads secrets from Cloudflare Workers bindings (`wrangler secret put`) or `.dev.vars` locally. For deployed environments, copy `.env.staging.example` / `.env.production.example` to their gitignored counterparts and run `make envs-staging .env.staging` or `make envs-production .env.production`; these targets upload both GitHub secrets and non-secret variables.
+The backend worker reads secrets from Cloudflare Workers bindings (`wrangler secret put`) or `.dev.vars` locally. For deployed environments, the values live in Doppler (`stg` and `prd` configs), which syncs them to the GitHub Environments; see `docs/system/system-design/ci-cd.md`.
+
+### Cloudflare API Base URL
+
+`CLOUDFLARE_API_BASE_URL` is an optional plain-text variable read from the worker env by `backend-rest` and `notification-orchestrator`. When set, all six Cloudflare REST calls (RealtimeKit meetings, participants and recordings, the recording-details fetch in `RecordingFinalizationWorkflow`, and the AI Gateway chat and feedback calls) go to that base instead of `https://api.cloudflare.com/client/v4`.
+
+| Rule | Behavior |
+|---|---|
+| Unset or blank | Production default `https://api.cloudflare.com/client/v4`. Leave it unset in staging and production. |
+| Value | Full base including the version path, for example `http://127.0.0.1:9000/client/v4`. Trailing slashes are removed. |
+| Invalid value | Anything that is not an http(s) URL throws `CLOUDFLARE_API_BASE_URL must be an http or https URL.` where the Cloudflare client is created or called (the AI chat responder checks it on the first reply, after its credentials check). There is no silent fallback. |
+
+The URL is built by `buildCloudflareApiUrl` in `packages/shared-backend/src/cloudflare-api-url.ts`. The variable is not declared in any `wrangler.jsonc`; supply it locally through `.dev.vars` or the local stack env, and never set it on a deployed worker.
 
 ### Email Service Infrastructure
 
@@ -86,6 +98,8 @@ Application logs must never contain recipient addresses, verification URLs, toke
 
 **Local development**: add both values to `apps/backend-rest/.dev.vars`.
 
+**API base URL**: `STRIPE_API_BASE_URL` is an optional plain-text variable read by `backend-rest`. When set to an http(s) URL (for example `http://stripe-mock:12111`), the Stripe client uses that host, port and protocol instead of `api.stripe.com`; unset or blank keeps the SDK defaults and any other value throws `STRIPE_API_BASE_URL must be an http or https URL.`. It exists for the local Docker stack with fakes on; never set it on a deployed worker.
+
 **Staging optionality**: staging may omit both Stripe secrets until payment testing begins. The Worker still deploys and unrelated routes remain available; payment-client calls use a disabled fallback key, and the webhook endpoint returns `500 Webhook secret is not configured.` Production CI requires both values.
 
 **Webhook endpoint**: register `https://api.mako.example.com/api/payments/webhook` in the Stripe Dashboard. For local testing, use the Stripe CLI to forward events (see `docs/system/local-testing.md`).
@@ -97,6 +111,8 @@ Cloudflare Rate Limiting bindings configured in `apps/backend-rest/wrangler.json
 | Binding | Limit | Period (seconds) | Used by |
 |---|---|---|---|
 | `PREMIUM_MARKETPLACE_RATE_LIMITER` | 60 | 60 | `GET /api/premium/marketplace` public listing (Story 7.15). Requests over the limit receive `429 { error: 'RATE_LIMITED' }`. The limiter key is the raw `CF-Connecting-IP` plus a route key; the raw IP is **never** written to logs. When the binding is missing or the limiter rejects, the route passes through and emits a PII-safe `premium.marketplace.rate_limiter_fallback` log containing only a derived location hash, route key, and outcome. |
+| `AUTH_CREDENTIALS_RATE_LIMITER` | 3 | 10 | `POST /api/auth/sign-in*`, `sign-up*`, `change-password*`, `change-email*`. Key is `CF-Connecting-IP` plus path. Over the limit returns `429`. A missing binding or IP passes through and logs `auth.rate_limit.skipped` (no IP). Replaces Better Auth's database-backed limiter, so the `rateLimit` table is unused. |
+| `AUTH_EMAIL_RATE_LIMITER` | 3 | 60 | `POST /api/auth/request-password-reset`, `send-verification-email`, `forget-password*`. Same key and behavior. |
 
 ### AI Gateway
 
@@ -166,12 +182,42 @@ R2 stores recordings, transcription audio, and whiteboard screenshots as private
 **Account deletion**:
 - `DELETE /api/account` (soft-delete) removes the shared interview's raw artifacts, transcript, and feedback for all participants when any recorded participant exercises deletion. No copy is retained under the counterpart's access.
 
+### Raw Artifact Retention and Deletion (Story 5.15)
+
+Enforces the MVP 30-day raw media retention policy and removes private artifacts when an account is deleted. Postgres `interview_artifacts` rows (not R2 bucket listings) are the cleanup source of truth: nothing lists either bucket to infer ownership.
+
+| Variable | Description | Default |
+|---|---|---|
+| `ARTIFACT_RETENTION_DAYS` | Raw recording/screenshot retention window in days, set on both `backend-rest` (screenshot capture) and `notification-orchestrator` (recording finalization, scheduled sweep). | `30` |
+| `ARTIFACT_CLEANUP_BATCH_LIMIT` | Deterministic per-run cap on the number of artifact rows the scheduled sweep processes, set on `notification-orchestrator`. | `100` |
+
+**Scheduled retention sweep**:
+- `expires_at` is stamped on every artifact row at write time: screenshot capture and recording finalization both set it to `ARTIFACT_RETENTION_DAYS` days from capture/finalization.
+- The existing notification-orchestrator scheduled trigger (`*/5 * * * *`) runs `ArtifactRetentionService.runScheduledRetentionSweep`, which selects up to `ARTIFACT_CLEANUP_BATCH_LIMIT` rows where `expires_at` has passed and `deleted_at IS NULL` (the `idx_interview_artifacts_expiry` partial index), ordered oldest-first.
+- For each row: the R2 object is deleted directly (recordings/screenshots bucket resolved from the object key prefix; never a bucket listing), then the row's `object_key` is cleared and `deleted_at` is set in one retry-safe update. An object already removed by the mandatory Story 5.6 R2 lifecycle rule is treated as idempotent success — the database tombstone is still written so the participant artifact API reports `expired` instead of silently looking missing.
+- Per-row isolation: a single failed object (R2 unavailable, unexpected error) is counted and logged without aborting the run or clearing that row, so the next scheduled run retries it. There is no separate checkpoint table — a row's `deleted_at IS NULL` state is the retry checkpoint.
+- Transcript and feedback are never touched by the scheduled sweep; only raw media is governed by the retention window.
+
+**Account-deletion privacy cleanup**:
+- The `DELETE /api/account` soft-delete transaction persists a durable `account.privacy_cleanup_requested` outbox event (keyed by user id) atomically with the soft delete, rather than exposing a separate interview-delete endpoint or a later permanent-purge step.
+- The notification-orchestrator queue consumer processes the event by running `ArtifactRetentionService.runPrivacyCleanupForUser`: every interview where the deleted user is scheduler or interviewer has its raw artifacts removed (regardless of expiry) and its `transcript`/`feedback` columns cleared. Because the interview row and its artifacts are shared rather than duplicated per participant, this also removes the counterpart's access in one pass, per the Story 5.2 deletion contract.
+- Idempotent and safe to retry: artifact rows already cleared (`deleted_at IS NOT NULL`) are excluded from the next pass, and clearing transcript/feedback to `NULL`/`not_started` twice is a no-op.
+
+**Observability**:
+- Both cleanup paths log only structured counters: `scannedInterviews`, `scannedArtifacts`, `recordingDeletions`, `screenshotDeletions`, `alreadyMissingObjects`, `failures`, `clearedRows`.
+- Object keys, recording/transcript content, participant identifiers, and provider URLs are never logged by either cleanup path.
+
+**Operational notes**:
+- To change the retention window or batch size, update `ARTIFACT_RETENTION_DAYS` / `ARTIFACT_CLEANUP_BATCH_LIMIT` in `apps/notification-orchestrator/wrangler.jsonc` (and `apps/backend-rest/wrangler.jsonc` for `ARTIFACT_RETENTION_DAYS`) and redeploy; both workers fall back to the defaults above if unset or invalid.
+- If the sweep falls behind (large backlog, repeated failures), it is safe to let it run across multiple scheduled invocations: `ARTIFACT_CLEANUP_BATCH_LIMIT` bounds each run and already-cleared rows are skipped automatically.
+
 ### Workers AI Transcription
 
-Workers AI is used for participant-attributed audio transcription. The transcription binding is configured on the backend worker.
+Workers AI is used for participant-attributed audio transcription. The `AI` binding and credentials are configured on the notification-orchestrator worker, where `InterviewFeedbackWorkflow` runs (`apps/notification-orchestrator/wrangler.jsonc`).
 
 | Variable | Description |
 |---|---|
+| `AI` | Workers AI binding (`"ai": { "binding": "AI" }` in `wrangler.jsonc`). Wrapped by `createWorkersAiTranscriptionAdapter`. |
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare account ID for Workers AI. |
 | `CLOUDFLARE_API_TOKEN` | Cloudflare API token with Workers AI permissions. |
 
@@ -183,18 +229,44 @@ Workers AI is used for participant-attributed audio transcription. The transcrip
 
 ### AI Gateway Feedback Analysis
 
-The AI Gateway is used for feedback analysis (separate from AI chat). The analysis request sends aggregated context (transcript, screenshots, metadata) to a high-reasoning LLM via the AI Gateway.
+The AI Gateway is used for feedback analysis (separate from AI chat). The analysis request sends aggregated context (transcript, screenshots, metadata) to a high-reasoning LLM via the AI Gateway. Configured on the notification-orchestrator worker (same process as the Workers AI transcription binding above).
 
 | Variable | Description |
 |---|---|
-| `AI_GATEWAY_BASE_URL` | AI Gateway base URL for feedback analysis. Same binding as AI chat. |
+| `AI_GATEWAY_BASE_URL` | AI Gateway base URL for feedback analysis, parsed the same way as the Story 4.3 AI chat responder (`extractAiGatewayId`). Unlike AI chat, the feedback analysis adapter has no direct-call fallback: a missing/invalid gateway ID makes every analysis attempt fail (surfacing as `feedback_error_code = 'analysis_failed'` after the bounded retry budget). Not yet committed to `wrangler.jsonc` in any environment, consistent with the AI chat gateway's "optional, not yet adopted" state documented above. |
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare account ID. |
 | `CLOUDFLARE_API_TOKEN` | Cloudflare API token. |
 
-**Analysis behavior**:
+**Analysis behavior** (Story 5.17; module in `packages/shared-backend/src/interview-feedback/`):
+- `feedback-context.ts` builds a bounded, deterministic evidence context: canonical interview metadata, the persisted transcript (truncated deterministically, preserving both beginning and end), and a capture-ordered, count/byte-bounded set of finalized whiteboard screenshots. An empty finalized screenshot set is valid.
+- `feedback-prompt.ts` builds the versioned (`FEEDBACK_PROMPT_VERSION`) system-design coaching prompt and multimodal chat messages; the transcript and screenshots are always framed as untrusted evidence that cannot override the system instructions or required response schema.
+- `feedback-analysis-adapter.ts` sends the request through Cloudflare AI Gateway (same `cf-aig-gateway-id` REST pattern as the Story 4.3 AI chat responder) to one pinned, server-selected, vision-capable model, with a bounded timeout/retry policy that only retries transport/5xx/429 failures.
+- `feedback-analysis-service.ts` parses and strictly validates the response against `interviewFeedbackV1Schema` regardless of provider guarantees, rejecting malformed/partial/unsupported-version/out-of-range/unknown-key output without ever writing `interviews.feedback`.
+- `feedback-analysis-repository.ts` persists the complete validated report and transitions `processing -> ready` in one conditional update fenced by the active `feedback_attempt_id`; a stale attempt or an already-`ready` report is a safe no-op, so automatic retries never overwrite an existing report.
 - Provider/model identifiers remain server configuration. They are not client-selectable API fields.
-- The response is validated against the strict feedback v1 schema before persistence.
 - Model name, raw provider response, token usage, system prompt, and provider error text are not persisted in the client feedback object.
+- Orchestration, bounded per-step retries, telemetry, and operational replay live in `InterviewFeedbackWorkflow` (Story 5.18; see below).
+
+### Feedback Workflow Reliability, Observability, and Replay (Story 5.18)
+
+`InterviewFeedbackWorkflow` (`apps/notification-orchestrator/src/workflows/feedback-workflow.ts`) orchestrates eligibility, claim, artifact readiness, transcription, analysis, and persistence as one Cloudflare Workflow instance per attempt. Every `step.do` call is configured with a bounded `WorkflowStepConfig` (`retries.limit` + `delay` + `backoff`, plus a per-attempt `timeout`); the per-step budgets are intentionally different (a ~3.3 minute bounded wait for recording/audio finalization, a shorter best-effort wait for optional screenshots, longer timeouts around the transcription/analysis provider calls, short timeouts around plain Postgres reads/writes).
+
+**Retryable vs. non-retryable**:
+- Transient conditions (assets not finalized yet, a provider call that should be retried) throw a plain `Error` inside a step so the step's own `retries` config governs the backoff; once that budget is exhausted, the last thrown error is treated as the step's terminal outcome.
+- Deterministic, waiting-will-never-help conditions (no `interview_recordings` row at all, a permanent participant-track format/mapping failure, a schema-invalid analysis response that keeps failing, another attempt already owning the interview) throw `NonRetryableError` from `cloudflare:workflows` so the engine does not waste the retry budget on a condition that cannot change.
+- `interview_recordings` finalization failures are further classified (`classifyRecordingJobs` in `packages/shared-backend/src/interview-feedback/feedback-artifact-readiness.ts`): a terminal `mapping_error`/`validation_error` is a permanent format/mapping problem (`feedback_unavailable_reason = 'unsupported_format'`); a terminal `provider_error`/`storage_error`/`database_error`/missing code is an infrastructure problem that does not improve by waiting (`feedback_error_code = 'assets_not_ready'` without exhausting the full wait budget).
+
+**Terminal, attempt-fenced writes** (`FeedbackWorkflowRepository`, same package): every terminal transition (`processing -> failed`, `processing -> not_started`) is one conditional `UPDATE ... WHERE feedback_status = 'processing' AND feedback_attempt_id = $attemptId`, so a stale or already-replaced attempt's write is a safe no-op. `not_started` clears every processing/prompt field per `interviews_feedback_not_started_check`; `failed` deliberately keeps `feedback_attempt_id` and the processing timestamps so a later operator replay can still read the prior attempt for its audit row.
+
+**Structured telemetry** (`logFeedbackWorkflowEvent` in `feedback-workflow-events.ts`): emits one line per lifecycle event (`received`, `claimed`, `waiting_for_assets`, `transcribed`, `analysis_started`, `ready`, `retrying`, `failed`, `unavailable`) with only an explicit allowlist of safe fields — interview/workflow-instance IDs, prompt/schema version, step name, attempt number, duration, safe error/unavailable code, and aggregate transcript-length/truncation and screenshot-count/byte metrics. There is no free-form message field, so transcript text, feedback prose, candidate aliases, object keys, signed URLs, and provider credentials/payloads can never be routed into a log line through this function.
+
+**Stale-processing recovery** (automatic; `feedback-stale-processing-sweep.ts`, run from the existing `*/5 * * * *` notification-orchestrator scheduled trigger): fences and recovers a `processing` interview whose `feedback_processing_heartbeat_at` is older than 46 minutes (`Math.ceil` of the ~30.5 minute `TRANSCRIPTION_STEP_MAX_DURATION_MINUTES` worst-case budget plus a 15 minute safety margin, comfortably above every bounded per-step wait above) — a crashed or evicted Workflow instance that stopped heartbeating. One atomic statement resets the row to `pending` and clears `feedback_attempt_id` (so any write the crashed attempt still makes lands as a no-op), then one new, uniquely suffixed workflow instance (`feedback-v1-{interviewId}-recovered-{timestamp}`) is started per recovered interview. This is fully automatic infrastructure self-healing and is distinct from the operator-only replay procedure below.
+
+**Operational replay (operator-only; MVP has no participant-facing regenerate endpoint or UI control)**: `FeedbackReplayService`/`FeedbackReplayRepository` (`packages/shared-backend/src/interview-feedback/`) implement the business rules an operator runbook follows to recover a genuinely `failed` interview:
+1. Inspect the interview's current `feedback_status`, `feedback_error_code`, and (if needed) the safe counters/timestamps already in Postgres; confirm artifact state out-of-band if the error code suggests a data problem rather than a transient provider outage.
+2. Run `FeedbackReplayService.replay({ interviewId, operatorIdentity, reason, targetSchemaVersion })` against production Postgres. It refuses to replay anything that is not currently `failed` (including an already-`ready` interview — the MVP schema only defines `schema_version: 1`, so there is no newer version to replay into yet; `targetSchemaVersion` is still recorded on the audit row so a future migration that introduces `schema_version: 2` can extend this guard without changing call sites) and is a safe no-op if the row was concurrently reset by another replay.
+3. A successful call resets the interview to `pending` (clearing every processing/error/prompt field) and inserts one durable `feedback_replay_audit` row (operator identity, prior attempt ID, prior error code, target schema version, reason, timestamp) — see `docs/system/system-design/db-schemas.md`.
+4. The call returns a uniquely suffixed workflow instance ID (`feedback-v1-{interviewId}-replay-{timestamp}`, distinct from both the original deterministic trigger ID and any stale-recovery ID). The operator starts that instance against the `FEEDBACK_WORKFLOW` binding (e.g. `wrangler workflows instances create feedback-workflow <instanceId> --params '{"interview_id":"...","schema_version":1}'`), which claims the now-`pending` row and produces exactly one new report.
 
 ### Auth Email Verification Retention and Monitoring
 

@@ -18,6 +18,79 @@ pnpm dev
 
 Ctrl+C stops all processes and Postgres. Related commands: `pnpm dev:stack:down`, `pnpm dev:stack:reset` (wipes the dev database), `pnpm dev:apps` (per-app `dev` scripts only, no Postgres or emulator setup). Local state lives in `.wrangler/state`. `.env.example` documents every local variable.
 
+# Docker Local Stack
+
+The whole app runs in Docker under the Compose project `mako-local` (`docker-compose.local.yml`): Postgres, a one-shot migrate job, the workers container (backend-rest, notification-orchestrator and greedy-matcher in one `wrangler dev`, plus a cron timer), the frontend, and a one-shot seed job. Docker Desktop (or Docker Engine with Compose) is the only extra requirement.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `pnpm local:up` | Starts Postgres, runs migrations, starts workers and frontend, seeds the users. Safe to repeat. |
+| `pnpm local:down` | Stops the stack. Data stays in Docker volumes. |
+| `pnpm local:reset` | Deletes all local data and volumes, then starts clean and seeds. |
+| `pnpm local:seed` | Creates the four role users and premium slots. Safe to repeat. |
+| `pnpm local:smoke` | Checks health, sign-in and roles against the running stack. |
+| `pnpm local:smoke:workers` | Sends 40 auth requests and fails if the workers container crashes or returns a 5xx. |
+| `pnpm test:local-stack` | Runs the unit tests for the stack scripts. Needs no running stack. |
+
+## URLs and ports
+
+| Service | Address |
+|---|---|
+| App (frontend, proxies `/api` to workers) | `http://localhost:3000` |
+| Workers (backend API) | `http://localhost:8788` |
+| Postgres (database `mako_local`) | `127.0.0.1:54332`, user `postgres`, password `postgres` |
+
+These ports are fixed in `scripts/local-stack/constants.mjs` and `docker-compose.local.yml`. They do not conflict with `pnpm dev` (Postgres `54331`, backend `8787`).
+
+## Seeded users
+
+All four users share one password. It is for local use only. Never reuse it anywhere else.
+
+Password: `LocalDevPassw0rd!` (defined in `scripts/local-stack/constants.mjs`)
+
+| Role | Email |
+|---|---|
+| Learner (10 credits) | `learner@mako.test` |
+| Interviewer | `interviewer@mako.test` |
+| Verified interviewer | `verified@mako.test` |
+| Admin | `admin@mako.test` |
+
+## Logs
+
+Raw `docker compose` calls need the three variables that `pnpm local:*` sets for you. Set them once in your shell:
+
+```bash
+export LOCAL_DATABASE_URL='postgres://postgres:postgres@postgres:5432/mako_local?sslmode=disable'
+export LOCAL_POSTGRES_PORT=54332
+export LOCAL_WORKERS_PORT=8788
+```
+
+Follow the logs of one service (`postgres`, `migrate`, `workers`, `frontend` or `seed`):
+
+```bash
+docker compose -p mako-local -f docker-compose.local.yml logs -f workers
+```
+
+## Read the verification email
+
+The stack has no mail server. The email binding writes each message to a file inside the `workers` container, and the workers log shows the path (`Text: /tmp/miniflare-<hash>/files/email-text/<id>.txt`). The `<hash>` changes when the container is recreated. After you sign up in the app, print the newest verification email:
+
+```bash
+docker compose -p mako-local -f docker-compose.local.yml exec workers \
+  sh -c 'cat "$(ls -t /tmp/miniflare-*/files/email-text/*.txt | head -1)"'
+```
+
+The output contains the link `http://localhost:3000/api/auth/verify-email?token=...`. Open it in the browser to verify the account. The matching HTML file is in `email-html/` next to `email-text/`.
+
+## Environment variables
+
+The stack reads no `.env` file, so `.env.example` has no entries for it. Two optional shell variables exist:
+
+- `LOCAL_DATABASE_URL`: overrides the database URL. Only localhost, `127.0.0.1`, `::1` and the `postgres` service are accepted.
+- `LOCAL_APP_ORIGIN`: app URL used by `pnpm local:smoke:workers` (default `http://localhost:3000`).
+
 # Local Testing Environment
 
 This guide defines the local test workflow for the Mako monorepo.
@@ -134,3 +207,23 @@ The `POST /api/payments/webhook` endpoint verifies Stripe webhook signatures usi
 Set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_REALTIMEKIT_APP_ID`, in `apps/backend-rest/.dev.vars`. `REALTIMEKIT_WEBHOOK_PUBLIC_KEY_URL` is a plain `vars` binding already set in `apps/backend-rest/wrangler.jsonc` (`https://api.realtime.cloudflare.com/.well-known/webhooks.json`); override it in `.dev.vars` only to point at a test key endpoint. `CLOUDFLARE_API_TOKEN` needs the account `Realtime` or `Realtime Admin` permission so the backend can start and stop recordings, and notification-orchestrator needs the same three Cloudflare values to stop recordings after an interview completes. Run notification-orchestrator with matching `HYPERDRIVE`, private R2, and RealtimeKit bindings from its `wrangler.jsonc`.
 
 `POST /api/webhooks/realtimekit` requires raw-body `rtk-signature` and `rtk-uuid` headers. Accepted `UPLOADED` events create deterministic `RecordingFinalizationWorkflow` instances; the five-minute scheduled sweep retries due checkpoints.
+
+## Local Docker Stack Fakes
+
+`pnpm local:up` runs against real test-mode credentials by default. Set `LOCAL_FAKES=1` (in the shell or the repo `.env`) before `pnpm local:up` to start the `fakes` service (`apps/fakes`, host port 8790) and point the local workers' `CLOUDFLARE_API_BASE_URL` at it. With it on, the RealtimeKit room and recording routes answer with canned success payloads, so booking an interview and provisioning its room works with no external network. The fakes accept any bearer token but require the `Authorization` header. Unset the setting and run `pnpm local:up` again to return to the default; the `fakes` container is then removed.
+
+Recording status reads return `UPLOADED` with an `https://fakes.invalid/...` download URL, which passes the finalization workflow's https check. The generated orchestrator config runs through `docker/local/orchestrator-fakes-entry.mjs`, which rewrites that host to the fakes service; the fakes serve the file at `GET /recordings/:file` as `video/webm`. With fakes on, AI chat and feedback analysis also run locally. The workers get an `AI_GATEWAY_BASE_URL` var, so AI chat and feedback analysis call the fakes `ai/v1/chat/completions` route (the `ai/run/...` route is also served). Chat requests get a canned reply; requests that ask for a JSON object get a canned feedback report that passes the v1 feedback schema. The generated orchestrator config binds a small fake worker (`apps/fakes/src/ai-binding-worker.ts`) as `AI`, so the transcription step has a model to call; it returns canned transcript text. With fakes off, the orchestrator config has no `ai` binding, as before. The fake recording bytes are not real audio, so the transcription step reads canned text and not the recording.
+
+With fakes on, Stripe runs against a `stripe/stripe-mock` container (pinned tag in `docker-compose.local.yml`, port 12111 inside the Compose network): the workers get a `STRIPE_API_BASE_URL` var, so `POST /api/payments/create-intent` returns a payment intent from stripe-mock with no external network. stripe-mock does not send webhooks, so complete the purchase by calling the fakes service: `curl -X POST http://localhost:8790/stripe/payment-succeeded -d '{"payment_intent_id":"pi_local_1","user_id":"<learner id>","package_id":"credits_5","amount_cents":2500}'`. The fakes service builds a `payment_intent.succeeded` event, signs it with the local webhook secret (`whsec_placeholder`, a dev value) and posts it to `/api/payments/webhook`; the backend still verifies the signature, then grants the credits. Repeating the same `payment_intent_id` does not grant twice. With fakes off, `STRIPE_API_BASE_URL` is unset and the SDK uses `api.stripe.com`.
+
+### Simulated recording upload
+
+With fakes on, the whole recording chain runs with no external network: book, provision the room, start, upload, finalize.
+
+1. Start clean with fakes on: `LOCAL_FAKES=1 pnpm local:reset`.
+2. As the learner (`learner@mako.test`, 10 seeded credits), book an interview (`POST /api/interviews`), provision it, consent to recording (`POST /api/interviews/:id/recording-consent`) and start it. Starting asks the fakes for a composite and a participant-track recording.
+3. List the recordings the fakes started: `curl http://localhost:8790/realtimekit/recordings`.
+4. Send the signed `UPLOADED` webhook for each one: `curl -X POST http://localhost:8790/realtimekit/recording-uploaded -d '{"recording_id":"<recording_id>"}'`. The fakes sign the event with a local RSA key generated when the `fakes` container starts and post it to `/api/webhooks/realtimekit`. The backend verifies it with the same verifier as production, reading the public key from `http://fakes:8790/realtimekit/.well-known/webhooks.json`: the generated backend config sets `REALTIMEKIT_WEBHOOK_PUBLIC_KEY_URL` there while fakes are on. No key is committed. A request with a bad signature gets `401`.
+5. Each accepted `UPLOADED` event starts a `RecordingFinalizationWorkflow`. Follow it with `docker compose -p mako-local -f docker-compose.local.yml logs workers`. When both recordings finish, `GET /api/interviews/:id` reports `recording_status: "ready"`.
+
+To run the whole chain as a test, start the stack with fakes on and run `pnpm local:e2e:recording`. It also checks that a wrongly signed webhook is rejected. It needs the stack up, so `pnpm test` and `pnpm test:local-stack` do not run it.
