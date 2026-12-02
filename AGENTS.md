@@ -62,14 +62,9 @@ Reference `../docs/infrastructure/frontend.md` for frontend services.
 
 **NOTE**: We are speaking to our postgres database directly with SQL queries, speaking to it with Cloudflare Hyperdrive. We are not, and never will be using an orm. Never recommend an orm, never use an orm, never mention an orm.
 
-**NOTE**: Two scripts configure GitHub deployment secrets, and both use the same canonical secret inventory documented in `./scripts/set-github-env-secrets.sh` and `docs/system/system-design/ci-cd.md`:
+**NOTE**: Doppler holds the staging and production values (configs `stg` and `prd`) and syncs them into the matching GitHub Environments. The inventory of keys is in `docs/system/system-design/ci-cd.md`. Local development keeps using `.env` and `.env.test` (see `.env.example` and `.env.test.example`).
 
-- `./scripts/set-github-env-secrets.sh` — interactive: prompts for each secret value; use it for manual one-off setup. It also acts as documentation for the inventory.
-- `./scripts/set-github-env-secrets-from-env.sh <staging|production> <path/to/.env>` — batch: parses `KEY=VALUE` lines from the given env file (path is required) and uploads every known secret; unknown keys are skipped as a safety guard, and local placeholder values are refused.
-
-If we ever need to add a new service that requires a new secret, update **both** scripts to include the new value.
-
-**NOTE for AI agents**: When asked to add, set, or update deployment environment secrets, prefer `./scripts/set-github-env-secrets-from-env.sh` with a `.env` file over prompting for interactive entry.
+If we ever need to add a new service that requires a new secret, add the key to both Doppler configs, reference it in `.github/workflows/deploy-applications.yml`, and add it to the inventory in `docs/system/system-design/ci-cd.md`.
 
 **NOTE**: The shared `@mako/shared-backend` `interview-assets` module is the canonical R2 abstraction for recording and screenshot storage. R2 object keys follow the prefix conventions `interviews/{interviewId}/recording/{recordingId}` and `interviews/{interviewId}/screenshots/{screenshotId}` with a 30-day lifecycle expiration.
 

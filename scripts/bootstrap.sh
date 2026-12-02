@@ -3,7 +3,7 @@
 #
 # Creates every Cloudflare and Neon resource that the wrangler configs or
 # GitHub Environment values pin by ID (CON-002: no auto-provisioning in CI),
-# and prints the IDs to paste into GitHub secrets. Idempotent: existing
+# and prints the IDs to add to Doppler. Idempotent: existing
 # resources are detected and skipped (REQ-002). Ongoing deploys need nothing
 # from this script — CI runs migrate-db plus plain `wrangler deploy` jobs.
 #
@@ -329,21 +329,16 @@ Resource states:
 
 Next steps (manual; secrets never pass through this script — SEC-004):
 
-  1. Set the HYPERDRIVE_ID GitHub Environment secret:
+  1. Set HYPERDRIVE_ID in the $ENVIRONMENT Doppler config:
        $(if [ -n "${HYPERDRIVE_ID:-}" ]; then echo "$HYPERDRIVE_ID"; else echo "wrangler hyperdrive list  # copy the id for $HYPERDRIVE_NAME"; fi)
 
-  2. If this is a NEW Neon project, paste the DATABASE_URL printed above into
-       .env.$ENVIRONMENT
-     Re-run make bootstrap-$ENVIRONMENT .env.$ENVIRONMENT (it creates the
-     Hyperdrive config from that URI), then put the printed Hyperdrive ID
-     into HYPERDRIVE_ID in the same file.
+  2. If this is a NEW Neon project, add the DATABASE_URL printed above to the
+     $ENVIRONMENT Doppler config. Re-run make bootstrap-$ENVIRONMENT (it creates
+     the Hyperdrive config from that URI), then set HYPERDRIVE_ID in Doppler
+     from the printed Hyperdrive ID.
 
-  3. Upload every GitHub Environment secret and non-secret variable from that
-     gitignored file:
-       make envs-$ENVIRONMENT .env.$ENVIRONMENT
-
-     This sets the Worker/CI secrets plus EMAIL_SENDING_ZONE_ID,
-     EMAIL_SENDING_DOMAIN, and AUTH_EMAIL_VERIFICATION_ENFORCED.
+  3. Doppler syncs the config to the $ENVIRONMENT GitHub Environment. Confirm
+     the sync ran before the first deploy.
 
   4. Before the first deploy, run migrations:
        pnpm db:migrate  (with DATABASE_URL set to this environment's value)

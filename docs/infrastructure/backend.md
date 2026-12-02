@@ -53,7 +53,7 @@ This document goes over all the tools we will be using for our backend services
 
 ## Environment Variables & Secrets
 
-The backend worker reads secrets from Cloudflare Workers bindings (`wrangler secret put`) or `.dev.vars` locally. For deployed environments, copy `.env.staging.example` / `.env.production.example` to their gitignored counterparts and run `make envs-staging .env.staging` or `make envs-production .env.production`; these targets upload both GitHub secrets and non-secret variables.
+The backend worker reads secrets from Cloudflare Workers bindings (`wrangler secret put`) or `.dev.vars` locally. For deployed environments, the values live in Doppler (`stg` and `prd` configs), which syncs them to the GitHub Environments; see `docs/system/system-design/ci-cd.md`.
 
 ### Cloudflare API Base URL
 
