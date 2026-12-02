@@ -2,7 +2,7 @@
 
 ## GitHub Actions
 
-GitHub Actions provides the quality gate and one ordered deployment path for both required environments. Pushes to `staging` deploy the staging environment; pushes to `main` deploy production. Manual deployments use the same path and must select the environment that matches the branch (`staging`/`staging` or `main`/`production`).
+GitHub Actions provides the quality gate and one ordered deployment path for both required environments. Pushes to `main` deploy the staging environment; pushes of a `vX.Y.Z` tag deploy that commit to production. Manual deployments use the same path and must select the environment that matches the ref (`main`/`staging` or a `v*` tag/`production`).
 
 ### Workflow Files
 
@@ -11,7 +11,7 @@ GitHub Actions provides the quality gate and one ordered deployment path for bot
   - Steps: install dependencies, run linting, type checking, and tests.
 - **Deployment Orchestrator** (`.github/workflows/deploy.yml`)
   - This is the only workflow with push and `workflow_dispatch` deployment triggers.
-  - It resolves the environment once from the branch, rejects an unsupported branch or a manual branch/environment mismatch, and passes the required `environment` string (`staging` or `production`) to the applications reusable workflow.
+  - It resolves the environment once from the ref with `scripts/resolve-deploy-environment.sh` (tested by `scripts/resolve-deploy-environment.test.sh`), rejects any other ref or a manual ref/environment mismatch, and passes the required `environment` string (`staging` or `production`) to the applications reusable workflow.
   - It checks out the orchestrator run's exact commit SHA; every downstream job deploys one revision.
   - Resource creation is NOT part of this pipeline. One-time provisioning runs via `scripts/bootstrap.sh` per environment (see below); CI only deploys code.
 - **Application Deployment** (`.github/workflows/deploy-applications.yml`)
@@ -112,7 +112,7 @@ Pre-deploy synchronization is part of the bootstrap contract, not a post-deploy 
 3. On a fresh Neon project, add the `DATABASE_URL` the bootstrap prints to the Doppler config, re-run bootstrap (it creates the Hyperdrive config from that direct URI — Hyperdrive itself provides pooling, so no separate pooled URI is needed), then set `HYPERDRIVE_ID` in Doppler from the summary. Doppler syncs the values to GitHub.
 4. Grant the single `CLOUDFLARE_API_TOKEN` only the account and zone permissions needed by the bootstrap script and Wrangler. Keep `CLOUDFLARE_RUNTIME_API_TOKEN` least-privileged for runtime calls.
 5. Run migrations once per fresh environment (`pnpm db:migrate` with the environment's `DATABASE_URL`).
-6. Merge to `staging` or `main`, or dispatch `.github/workflows/deploy.yml` from the matching branch and environment. Do not dispatch the reusable workflows directly.
+6. Merge to `main`, or dispatch `.github/workflows/deploy.yml` from `main` with `staging`, or from a release tag with `production`. Do not dispatch the reusable workflows directly.
 7. Observe one run in this order: environment guard → migrations → notification-orchestrator → backend-rest (+ redaction reassert) → greedy-matcher → frontend.
 
 ### Email Verification Readiness
@@ -130,7 +130,7 @@ The Terraform stack was removed from the repository; `scripts/bootstrap.sh` plus
 ### Troubleshooting
 
 - **Missing configuration**: confirm the value exists in the Doppler config and that its masked/unmasked visibility matches its table, then confirm it synced to the selected GitHub Environment, including required `NEON_API_KEY`, `HYPERDRIVE_ID`, `VITE_AUTH_BASE_URL`, and the non-secret variables (`FRONTEND_CUSTOM_DOMAIN` and `BACKEND_CUSTOM_DOMAIN` in production).
-- **Manual deployment rejected**: dispatch from `staging` with `staging`, or from `main` with `production`.
+- **Manual deployment rejected**: dispatch from `main` with `staging`, or from a `vX.Y.Z` tag with `production`.
 - **Email Sending not ready**: inspect Email Sending domain/DNS state; re-run `scripts/bootstrap.sh` (its readiness poll is part of every run). Do not start the backend deployment until the domain reports enabled.
 - **Wrangler authentication failure**: verify `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` belong to the same selected environment.
 - **Worker runtime authentication failure**: verify pre-deploy synchronization used `CLOUDFLARE_RUNTIME_API_TOKEN` for the Worker secret named `CLOUDFLARE_API_TOKEN`.
