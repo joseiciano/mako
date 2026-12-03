@@ -47,21 +47,33 @@ next_version() {
 
 # Highest existing vX.Y.Z tag, or empty.
 latest_tag() {
-  git tag --list 'v*' | grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' | sort -V | tail -n 1 || true
+  local tags
+  tags="$(git tag --list 'v*')" || die "could not list tags"
+  { grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' <<<"$tags" || true; } | sort -V | tail -n 1
 }
 
-# SHAs of successful deploy runs on main created after the cutover.
+# SHAs of successful push-triggered deploy runs on main created after the cutover.
+# Arg: optional commit SHA to scope the query to. Without it, the newest 200 runs are read.
 proven_shas() {
-  local runs
-  runs="$(gh run list --workflow "$WORKFLOW" --branch main --status success \
-    --limit 200 --json headSha,createdAt,conclusion)" || die "gh run list failed"
+  local limit=200 runs count
+  local args=(--workflow "$WORKFLOW" --branch main --status success --event push --json headSha,createdAt,conclusion)
+  if [[ -n "${1:-}" ]]; then
+    args+=(--commit "$1" --limit "$limit")
+  else
+    args+=(--limit "$limit")
+  fi
+  runs="$(gh run list "${args[@]}")" || die "gh run list failed"
+  if [[ -z "${1:-}" ]]; then
+    count="$(jq 'length' <<<"$runs")" || die "could not parse gh run list output"
+    [[ "$count" -lt "$limit" ]] || die "gh returned $limit runs, so older runs may be cut off; pass --sha to check one commit"
+  fi
   jq -r --arg cutover "$CUTOVER_TIME" \
-    '.[] | select(.conclusion == "success" and .createdAt > $cutover) | .headSha' <<<"$runs" \
+    '.[] | select(.conclusion == "success" and ((.createdAt | fromdateiso8601) > ($cutover | fromdateiso8601))) | .headSha' <<<"$runs" \
     || die "could not parse gh run list output"
 }
 
 main() {
-  local bump="" sha="" dry_run=0
+  local bump="" sha="" dry_run=0 explicit_sha=0
   [[ $# -ge 1 ]] || usage
   bump="$1"
   shift
@@ -74,14 +86,16 @@ main() {
       --dry-run) dry_run=1 ;;
       --sha)
         [[ $# -ge 2 ]] || usage
+        [[ -n "$2" ]] || die "--sha needs a value"
         sha="$2"
+        explicit_sha=1
         shift
         ;;
       *) usage ;;
     esac
     shift
   done
-  if [[ -n "$sha" && ! "$sha" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+  if [[ "$explicit_sha" -eq 1 && ! "$sha" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
     die "--sha must be 7 to 40 hex characters"
   fi
 
@@ -89,34 +103,35 @@ main() {
   command -v jq >/dev/null || die "jq is not installed"
   gh auth status >/dev/null 2>&1 || die "gh is not authenticated; run 'gh auth login'"
 
-  git fetch --quiet "$REMOTE" main || die "could not fetch main from $REMOTE"
+  git fetch --quiet "$REMOTE" "+refs/heads/main:refs/remotes/${MAIN_REF}" || die "could not fetch main from $REMOTE"
   git fetch --quiet --tags "$REMOTE" || die "could not fetch tags from $REMOTE"
 
   local proven
-  proven="$(proven_shas)"
-
-  if [[ -z "$sha" ]]; then
+  if [[ "$explicit_sha" -eq 1 ]]; then
+    sha="$(git rev-parse --verify --quiet "${sha}^{commit}")" || die "unknown commit: $sha"
+    git merge-base --is-ancestor "$sha" "$MAIN_REF" || die "$sha is not on $MAIN_REF"
+    proven="$(proven_shas "$sha")"
+    grep -qx "$sha" <<<"$proven" \
+      || die "$sha has no successful push $WORKFLOW run on main created after the cutover ($CUTOVER_TIME)"
+  else
+    proven="$(proven_shas)"
+    [[ -n "$proven" ]] || die "no successful push $WORKFLOW run on main was created after the cutover ($CUTOVER_TIME)"
     local candidate
     while read -r candidate; do
       if grep -qx "$candidate" <<<"$proven"; then
         sha="$candidate"
         break
       fi
-    done < <(git rev-list "$MAIN_REF")
+    done < <(git rev-list --first-parent "$MAIN_REF")
     [[ -n "$sha" ]] || die "no main commit has a successful $WORKFLOW run created after the cutover ($CUTOVER_TIME)"
-  else
-    sha="$(git rev-parse --verify --quiet "${sha}^{commit}")" || die "unknown commit: $sha"
   fi
-
-  git merge-base --is-ancestor "$sha" "$MAIN_REF" || die "$sha is not on $MAIN_REF"
-  grep -qx "$sha" <<<"$proven" \
-    || die "$sha has no successful $WORKFLOW run on main created after the cutover ($CUTOVER_TIME)"
 
   local previous new
   previous="$(latest_tag)"
   new="$(next_version "$bump" "$previous")"
-  if git rev-parse --verify --quiet "refs/tags/$new" >/dev/null \
-    || [[ -n "$(git ls-remote --tags "$REMOTE" "refs/tags/$new")" ]]; then
+  local remote_tag
+  remote_tag="$(git ls-remote --tags "$REMOTE" "refs/tags/$new")" || die "could not list tags on $REMOTE"
+  if git rev-parse --verify --quiet "refs/tags/$new" >/dev/null || [[ -n "$remote_tag" ]]; then
     die "tag $new already exists"
   fi
 
@@ -136,7 +151,10 @@ main() {
   fi
 
   git tag -a "$new" "$sha" -m "Release $new" || die "could not create tag $new"
-  git push "$REMOTE" "refs/tags/$new" || die "could not push tag $new"
+  if ! git push "$REMOTE" "refs/tags/$new"; then
+    git tag -d "$new" >/dev/null
+    die "could not push tag $new; the local tag was removed"
+  fi
   echo "Pushed $new"
 }
 

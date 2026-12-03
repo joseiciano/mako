@@ -24,9 +24,24 @@ cat >"$ROOT/bin/gh" <<'STUB'
 case "$1 $2" in
   "auth status") [[ "${GH_STUB_AUTH:-ok}" == "ok" ]] && exit 0 || { echo "not logged in" >&2; exit 1; } ;;
   "run list")
+    shift 2
+    # Assert the exact query the script must send.
+    args=" $* "
+    for want in " --workflow deploy.yml " " --branch main " " --status success " " --event push " " --json headSha,createdAt,conclusion " " --limit 200 "; do
+      [[ "$args" == *"$want"* ]] || { echo "gh stub: missing flag:$want got:$*" >&2; exit 1; }
+    done
+    if [[ -n "${GH_STUB_EXPECT_COMMIT:-}" ]]; then
+      [[ "$args" == *" --commit $GH_STUB_EXPECT_COMMIT "* ]] || { echo "gh stub: expected --commit $GH_STUB_EXPECT_COMMIT got:$*" >&2; exit 1; }
+    elif [[ "$args" == *" --commit "* ]]; then
+      echo "gh stub: unexpected --commit" >&2; exit 1
+    fi
     # Simulate another release landing on origin after the script fetched.
     if [[ -n "${GH_STUB_ORIGIN_TAG:-}" ]]; then
       git -C "$GH_STUB_ORIGIN" tag "$GH_STUB_ORIGIN_TAG" "$(git -C "$GH_STUB_ORIGIN" rev-parse main)"
+    fi
+    # Simulate origin becoming unreachable after the fetch.
+    if [[ -n "${GH_STUB_BREAK_ORIGIN:-}" ]]; then
+      mv "$GH_STUB_ORIGIN" "$GH_STUB_ORIGIN.gone"
     fi
     cat "$GH_STUB_RUNS"
     ;;
@@ -75,6 +90,15 @@ write_runs() {
 tag_at() { git -C "$ROOT/work" tag -a "$1" "$2" -m "$1" && git -C "$ROOT/work" push -q origin "refs/tags/$1"; }
 
 run_release() {
+  local a prev="" commit=""
+  for a in "$@"; do [[ "$prev" == "--sha" ]] && commit="$a"; prev="$a"; done
+  # Expect --commit only for a resolvable explicit sha.
+  if [[ -n "$commit" ]] && git -C "$ROOT/work" rev-parse --verify --quiet "${commit}^{commit}" >/dev/null; then
+    export GH_STUB_EXPECT_COMMIT
+    GH_STUB_EXPECT_COMMIT="$(git -C "$ROOT/work" rev-parse "${commit}^{commit}")"
+  else
+    unset GH_STUB_EXPECT_COMMIT
+  fi
   OUT="$(cd "$ROOT/work" && PATH="$ROOT/bin:$PATH" GH_STUB_ORIGIN="$ROOT/origin.git" GH_STUB_RUNS="$ROOT/runs.json" "$ROOT/release.sh" "$@" 2>&1)"
   CODE=$?
 }
@@ -135,15 +159,15 @@ expect_fail "sha not on origin/main refused" "is not on origin/main"
 
 new_repo
 run_release patch --sha "$SHA3" --dry-run
-expect_fail "sha without staging run refused" "no successful deploy.yml run"
+expect_fail "sha without staging run refused" "no successful push deploy.yml run"
 
 write_runs "$SHA3" "2025-06-01T00:00:00Z"
 run_release patch --sha "$SHA3" --dry-run
-expect_fail "pre-cutover run does not count" "no successful deploy.yml run"
+expect_fail "pre-cutover run does not count" "no successful push deploy.yml run"
 
 printf '[{"headSha":"%s","createdAt":"2026-02-01T00:00:00Z","conclusion":"failure"}]' "$SHA3" >"$ROOT/runs.json"
 run_release patch --sha "$SHA3" --dry-run
-expect_fail "failed run does not count" "no successful deploy.yml run"
+expect_fail "failed run does not count" "no successful push deploy.yml run"
 
 new_repo
 run_release patch --sha deadbeef --dry-run
@@ -161,7 +185,7 @@ expect_fail "unauthenticated gh refused" "not authenticated"
 
 # The computed tag appears on origin after the fetch: the script must refuse.
 new_repo
-OUT="$(cd "$ROOT/work" && PATH="$ROOT/bin:$PATH" GH_STUB_ORIGIN_TAG=v0.0.1 GH_STUB_ORIGIN="$ROOT/origin.git" GH_STUB_RUNS="$ROOT/runs.json" "$ROOT/release.sh" patch --sha "$SHA4" 2>&1)"
+OUT="$(cd "$ROOT/work" && PATH="$ROOT/bin:$PATH" GH_STUB_ORIGIN_TAG=v0.0.1 GH_STUB_EXPECT_COMMIT="$SHA4" GH_STUB_ORIGIN="$ROOT/origin.git" GH_STUB_RUNS="$ROOT/runs.json" "$ROOT/release.sh" patch --sha "$SHA4" 2>&1)"
 CODE=$?
 expect_fail "existing tag refused" "already exists"
 [[ -z "$(git -C "$ROOT/work" tag --list)" ]] && check "refusal creates no local tag" 1 || check "refusal creates no local tag" 0
@@ -188,7 +212,7 @@ run_release minor --dry-run
 new_repo
 write_runs
 run_release patch --dry-run
-expect_fail "no proven commit at all refused" "no main commit has a successful"
+expect_fail "no proven commit at all refused" "no successful push deploy.yml run"
 
 # --- Task 4: tag push
 new_repo
@@ -202,6 +226,55 @@ TYPE="$(git -C "$ROOT/origin.git" cat-file -t refs/tags/v0.2.0 2>&1)"
 
 run_release minor --sha "$SHA2" --dry-run
 expect_new_tag "next release moves on after a push" "v0.3.0"
+
+# --- Review fixes
+new_repo
+run_release patch --sha ""
+expect_fail "empty --sha refused" "--sha needs a value"
+
+# A rejected push leaves no local tag behind.
+new_repo
+printf '#!/usr/bin/env bash\necho "rejected by hook" >&2\nexit 1\n' >"$ROOT/origin.git/hooks/pre-receive"
+chmod +x "$ROOT/origin.git/hooks/pre-receive"
+run_release patch --sha "$SHA2"
+expect_fail "rejected push fails" "could not push tag"
+[[ -z "$(git -C "$ROOT/work" tag --list)" ]] && check "rejected push leaves no local tag" 1 || check "rejected push leaves no local tag" 0
+rm -f "$ROOT/origin.git/hooks/pre-receive"
+run_release patch --sha "$SHA2" --dry-run
+expect_new_tag "next run reuses the version after a rejected push" "v0.0.1"
+
+# ls-remote failure is reported, not treated as "no tag".
+new_repo
+OUT="$(cd "$ROOT/work" && PATH="$ROOT/bin:$PATH" GH_STUB_BREAK_ORIGIN=1 GH_STUB_EXPECT_COMMIT="$SHA2" GH_STUB_ORIGIN="$ROOT/origin.git" GH_STUB_RUNS="$ROOT/runs.json" "$ROOT/release.sh" patch --sha "$SHA2" 2>&1)"
+CODE=$?
+expect_fail "ls-remote failure refused" "could not list tags"
+
+# Cutover boundary: a run at the exact cutover instant is excluded; one second later counts.
+new_repo
+write_runs "$SHA2" "$CUTOVER"
+run_release patch --sha "$SHA2" --dry-run
+expect_fail "run at exact cutover instant excluded" "no successful push deploy.yml run"
+write_runs "$SHA2" "2026-01-01T00:00:01Z"
+run_release patch --sha "$SHA2" --dry-run
+[[ $CODE -eq 0 ]] && check "run one second after cutover counts" 1 || check "run one second after cutover counts" 0
+
+# Default path with no qualifying runs dies early.
+new_repo
+write_runs "$SHA2" "$CUTOVER"
+run_release patch --dry-run
+expect_fail "empty proven list refused" "no successful push deploy.yml run"
+
+# Exactly 200 rows may be truncated: refuse on the default path.
+new_repo
+{ printf '['; for i in $(seq 1 200); do [[ $i -gt 1 ]] && printf ','; printf '{"headSha":"%s","createdAt":"2026-02-01T00:00:00Z","conclusion":"success"}' "$SHA2"; done; printf ']'; } >"$ROOT/runs.json"
+run_release patch --dry-run
+expect_fail "200 rows refused on default path" "older runs may be cut off"
+
+# Default SHA search follows first-parent history of origin/main.
+new_repo
+write_runs "$SHA2" "2026-02-01T00:00:00Z"
+run_release patch --dry-run
+[[ "$OUT" == *"SHA:          $SHA2"* ]] && check "default sha on first-parent history" 1 || check "default sha on first-parent history" 0
 
 echo "passed=$PASS failed=$FAIL"
 [[ $FAIL -eq 0 ]]
