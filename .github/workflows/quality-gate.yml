@@ -39,3 +39,6 @@ jobs:
 
       - name: Run tests
         run: pnpm test
+
+      - name: Test deploy environment resolver
+        run: bash scripts/resolve-deploy-environment.test.sh
