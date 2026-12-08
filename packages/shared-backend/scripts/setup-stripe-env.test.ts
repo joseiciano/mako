@@ -1,10 +1,11 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { parseArgs, runSetup } from './setup-stripe-env.mjs'
-import { parseEnv, upsertEnv } from './stripe-env-file.mjs'
+import { assertWritable, parseEnv, upsertEnv } from './stripe-env-file.mjs'
+import { createPrompts as createTerminalPrompts } from './stripe-env-prompts.mjs'
 import { assertKeyModes, maskSecret, resolveOrigins } from './stripe-env-steps.mjs'
 
 const EVENTS = ['invoice.paid', 'customer.subscription.updated']
@@ -464,5 +465,34 @@ describe('parseArgs', function argsSuite() {
     expect(() => parseArgs(['dev', '.env'])).toThrow(/Usage/)
     expect(() => parseArgs(['staging'])).toThrow(/Usage/)
     expect(() => parseArgs(['staging', '.env', '--force'])).toThrow(/Usage/)
+  })
+})
+
+describe('assertWritable', function writableSuite() {
+  it('accepts a writable file and refuses a read-only one', function writable() {
+    const path = writeEnv(baseEnv)
+    expect(() => assertWritable(path)).not.toThrow()
+    chmodSync(path, 0o444)
+    if (process.getuid?.() === 0) {
+      return
+    }
+    expect(() => assertWritable(path)).toThrow(/must be writable/)
+  })
+})
+
+describe('terminal confirm', function terminalConfirm() {
+  it('rejects with Cancelled when the input closes before an answer', async function closeInput() {
+    const tty = { stdin: Object.getOwnPropertyDescriptor(process.stdin, 'isTTY'), stdout: Object.getOwnPropertyDescriptor(process.stdout, 'isTTY') }
+    Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true })
+    Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true })
+    try {
+      const pending = createTerminalPrompts().confirm('Continue?')
+      process.stdin.emit('end')
+      await expect(pending).rejects.toThrow(/Cancelled/)
+    } finally {
+      for (const [stream, saved] of [[process.stdin, tty.stdin], [process.stdout, tty.stdout]] as const) {
+        if (saved) { Object.defineProperty(stream, 'isTTY', saved) } else { delete (stream as { isTTY?: boolean }).isTTY }
+      }
+    }
   })
 })
