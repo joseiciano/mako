@@ -16,7 +16,10 @@ export function createPrompts() {
       requireTty(question)
       const rl = createInterface({ input: process.stdin, output: process.stdout })
       try {
-        const answer = await rl.question(`${question} [y/N] `)
+        const closed = new Promise(function onClose(_resolve, reject) {
+          rl.once('close', function cancelled() { reject(new Error('Cancelled.')) })
+        })
+        const answer = await Promise.race([rl.question(`${question} [y/N] `), closed])
         return /^y(es)?$/i.test(answer.trim())
       } finally {
         rl.close()
