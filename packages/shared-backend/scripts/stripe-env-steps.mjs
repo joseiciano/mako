@@ -49,7 +49,7 @@ export function resolveOrigins({ environment, backendUrl, frontendOrigin }) {
   if (backend.protocol !== 'http:' && backend.protocol !== 'https:') {
     throw new Error('BETTER_AUTH_URL must be an http(s) URL.')
   }
-  if (environment !== 'local' && isLoopbackHost(backend.hostname)) {
+  if (isLoopbackHost(backend.hostname)) {
     throw new Error(`BETTER_AUTH_URL points at ${backend.hostname}, which Stripe cannot reach. Use the public backend origin for ${environment}.`)
   }
   const frontend = assertFrontendOrigin(frontendOrigin)
