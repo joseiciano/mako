@@ -316,6 +316,17 @@ describe('runSetup', function runSetupSuite() {
     expect(questions.some(function keep(q) { return /^Keep STRIPE_WEBHOOK_SECRET/.test(q) })).toBe(false)
   })
 
+  it('still returns and stores the new secret when deleting the old endpoint fails', async function delFails() {
+    const path = writeEnv(baseEnv)
+    const { stripe } = createFakeStripe([{ id: 'we_mine', url: STAGING_URL, enabled_events: EVENTS }])
+    stripe.webhookEndpoints.del = async function fail() { throw new Error('rate limited') }
+    const { prompts } = createPrompts({ secrets: [TEST_SK, TEST_PK], confirms: [true] })
+    const { deps: d, log } = deps(stripe, prompts)
+    await runSetup({ environment: 'staging', envFile: path, live: false, yes: true }, d)
+    expect(parseEnv(readFileSync(path, 'utf8')).get('STRIPE_WEBHOOK_SECRET')).toBe(NEW_WHSEC)
+    expect(log.join('\n')).toMatch(/by hand/)
+  })
+
   it('refuses a file that git does not ignore, before any Stripe call', async function notIgnored() {
     const path = writeEnv(baseEnv, 'env.staging.txt')
     const { stripe, calls } = createFakeStripe()

@@ -128,6 +128,11 @@ export async function ensureWebhookEndpoint({ stripe, url, environment, events, 
     return { endpoint: existing, secret: null, action: 'kept-without-secret' }
   }
   const created = await createEndpoint({ stripe, url, environment, events })
-  await stripe.webhookEndpoints.del(existing.id)
+  try {
+    await stripe.webhookEndpoints.del(existing.id)
+  } catch (error) {
+    log(`The new endpoint ${created.id} was created, but deleting ${existing.id} failed: ${redactSecrets(error instanceof Error ? error.message : error)}`)
+    log(`Delete ${existing.id} in the Stripe Dashboard by hand. Two endpoints now receive events for ${url}.`)
+  }
   return { endpoint: created, secret: created.secret, action: 'recreated' }
 }
