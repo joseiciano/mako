@@ -1,6 +1,6 @@
 // Stripe and validation steps for setup-stripe-env.mjs. Nothing here prints a full secret.
 
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { assertFrontendOrigin } from './sync-portal-configuration.mjs'
 
 const WEBHOOK_PATH = '/api/payments/webhook'
@@ -84,21 +84,16 @@ function sameEvents(left, right) {
   return JSON.stringify([...left].sort()) === JSON.stringify([...right].sort())
 }
 
-function digest(...parts) {
-  return createHash('sha256').update(parts.join('|')).digest('hex').slice(0, 16)
-}
-
-async function createEndpoint({ stripe, url, environment, events, replaces }) {
-  const created = await stripe.webhookEndpoints.create(
+async function createEndpoint({ stripe, url, environment, events }) {
+  return stripe.webhookEndpoints.create(
     {
       url,
       enabled_events: [...events],
       description: `Mako ${environment} payments webhook`,
       metadata: { managed_by: 'mako', environment },
     },
-    { idempotencyKey: `setup-webhook-${environment}-${digest(url, ...[...events].sort())}${replaces ? `-after-${replaces}` : ''}-${randomUUID()}` },
+    { idempotencyKey: `setup-webhook-${environment}-${randomUUID()}` },
   )
-  return created
 }
 
 export async function ensureWebhookEndpoint({ stripe, url, environment, events, storedSecret, confirm, log }) {
@@ -111,23 +106,20 @@ export async function ensureWebhookEndpoint({ stripe, url, environment, events, 
 
   const hasSecret = storedSecret?.startsWith('whsec_') && storedSecret.length > 'whsec_'.length
   if (hasSecret) {
-    if (sameEvents(existing.enabled_events, events)) {
+    if (existing.status !== 'disabled' && sameEvents(existing.enabled_events, events)) {
       return { endpoint: existing, secret: storedSecret, action: 'unchanged' }
     }
-    await stripe.webhookEndpoints.update(existing.id, { enabled_events: [...events] })
-    return { endpoint: { ...existing, enabled_events: [...events] }, secret: storedSecret, action: 'updated' }
+    await stripe.webhookEndpoints.update(existing.id, { enabled_events: [...events], disabled: false })
+    return { endpoint: { ...existing, enabled_events: [...events], status: 'enabled' }, secret: storedSecret, action: 'updated' }
   }
 
   log(`Endpoint ${existing.id} already exists for ${url}, but the env file has no STRIPE_WEBHOOK_SECRET.`)
   log('Stripe shows a signing secret only when it creates the endpoint, so it cannot be read back.')
   const approved = await confirm(`Delete endpoint ${existing.id} and create it again to get a new secret?`)
   if (!approved) {
-    if (!sameEvents(existing.enabled_events, events)) {
-      await stripe.webhookEndpoints.update(existing.id, { enabled_events: [...events] })
-    }
-    return { endpoint: { ...existing, enabled_events: [...events] }, secret: null, action: 'kept-without-secret' }
+    return { endpoint: existing, secret: null, action: 'kept-without-secret' }
   }
+  const created = await createEndpoint({ stripe, url, environment, events })
   await stripe.webhookEndpoints.del(existing.id)
-  const created = await createEndpoint({ stripe, url, environment, events, replaces: existing.id })
   return { endpoint: created, secret: created.secret, action: 'recreated' }
 }

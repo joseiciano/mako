@@ -16,7 +16,7 @@ const NEW_WHSEC = 'whsec_newsecretvaluenewsecretvalue4321'
 const OLD_WHSEC = 'whsec_oldsecretvalueoldsecretvalue8765'
 const STAGING_URL = 'https://api-staging.example.test/api/payments/webhook'
 
-type FakeEndpoint = { id: string; url: string; enabled_events: string[] }
+type FakeEndpoint = { id: string; url: string; enabled_events: string[]; status?: string }
 
 function createFakeStripe(endpoints: FakeEndpoint[] = [], pageSize = 100) {
   const calls = { creates: [] as { params: Record<string, unknown>; options: { idempotencyKey: string } }[], updates: [] as { id: string; params: Record<string, unknown> }[], deletes: [] as string[], lists: 0 }
@@ -182,9 +182,10 @@ describe('env file writer', function envWriter() {
   })
 
   it('parses quoted values and the last assignment wins', function parse() {
-    const values = parseEnv('A="quoted"\nA=\'single\'\nexport B=plain\n# C=comment\n')
+    const values = parseEnv('A="quoted"\nA=\'single\'\nexport B=plain\nD=value # note\n# C=comment\n')
     expect(values.get('A')).toBe('single')
     expect(values.get('B')).toBe('plain')
+    expect(values.get('D')).toBe('value')
     expect(values.has('C')).toBe(false)
   })
 })
@@ -232,7 +233,7 @@ describe('runSetup', function runSetupSuite() {
     expect(calls.lists).toBe(2)
     expect(calls.creates).toHaveLength(0)
     expect(calls.deletes).toHaveLength(0)
-    expect(calls.updates).toEqual([{ id: 'we_mine', params: { enabled_events: EVENTS } }])
+    expect(calls.updates).toEqual([{ id: 'we_mine', params: { enabled_events: EVENTS, disabled: false } }])
     expect(parseEnv(readFileSync(path, 'utf8')).get('STRIPE_WEBHOOK_SECRET')).toBe(OLD_WHSEC)
   })
 
@@ -242,6 +243,23 @@ describe('runSetup', function runSetupSuite() {
     const { prompts } = createPrompts({ secrets: [TEST_SK, TEST_PK] })
     await runSetup({ environment: 'staging', envFile: path, live: false, yes: true }, deps(stripe, prompts).deps)
     expect(calls.updates).toHaveLength(0)
+  })
+
+  it('re-enables a disabled endpoint even when its events match', async function disabledFlow() {
+    const path = writeEnv(`${baseEnv}STRIPE_WEBHOOK_SECRET=${OLD_WHSEC}\n`)
+    const { stripe, calls } = createFakeStripe([{ id: 'we_mine', url: STAGING_URL, enabled_events: EVENTS, status: 'disabled' }])
+    const { prompts } = createPrompts({ secrets: [TEST_SK, TEST_PK] })
+    await runSetup({ environment: 'staging', envFile: path, live: false, yes: true }, deps(stripe, prompts).deps)
+    expect(calls.updates).toEqual([{ id: 'we_mine', params: { enabled_events: EVENTS, disabled: false } }])
+  })
+
+  it('leaves the endpoint untouched when the operator declines the delete', async function declineFlow() {
+    const path = writeEnv(baseEnv)
+    const { stripe, calls } = createFakeStripe([{ id: 'we_mine', url: STAGING_URL, enabled_events: ['invoice.paid'] }])
+    const { prompts } = createPrompts({ secrets: [TEST_SK, TEST_PK], confirms: [false] })
+    await runSetup({ environment: 'staging', envFile: path, live: false, yes: true }, deps(stripe, prompts).deps)
+    expect(calls.updates).toHaveLength(0)
+    expect(calls.deletes).toHaveLength(0)
   })
 
   it('never deletes an endpoint with no stored secret unless the operator confirms', async function noDeleteWithoutConfirm() {
@@ -269,7 +287,7 @@ describe('runSetup', function runSetupSuite() {
 
     expect(calls.deletes).toEqual(['we_mine'])
     expect(calls.creates).toHaveLength(1)
-    expect(calls.creates[0].options.idempotencyKey).toContain('we_mine')
+    expect(calls.creates[0].options.idempotencyKey).toEqual(expect.any(String))
     expect(parseEnv(readFileSync(path, 'utf8')).get('STRIPE_WEBHOOK_SECRET')).toBe(NEW_WHSEC)
   })
 
