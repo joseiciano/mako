@@ -11,7 +11,7 @@
 
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
-import { assertGitignored, isPlaceholder, parseEnv, readEnvFile, upsertEnv, writeEnvFileAtomic } from './stripe-env-file.mjs'
+import { assertGitignored, assertWritable, isPlaceholder, parseEnv, readEnvFile, upsertEnv, writeEnvFileAtomic } from './stripe-env-file.mjs'
 import { createPrompts } from './stripe-env-prompts.mjs'
 import { assertKeyModes, ensureWebhookEndpoint, maskSecret, redactSecrets, resolveOrigins, verifyAccount, webhookUrl } from './stripe-env-steps.mjs'
 import { assertSafeKey, syncCatalog } from './sync-stripe-catalog.mjs'
@@ -55,10 +55,12 @@ export async function runSetup({ environment, envFile, live, yes }, deps) {
     frontendOrigin: env.get('FRONTEND_ORIGIN'),
   })
   assertGitignored(envFile)
+  assertWritable(envFile)
 
   const secretKey = await resolveKey({ label: 'secret key', stored: env.get('STRIPE_SECRET_KEY'), prompts, yes: skipConfirm })
   const publishableKey = await resolveKey({ label: 'publishable key', stored: env.get('VITE_STRIPE_PUBLISHABLE_KEY'), prompts, yes: skipConfirm })
   assertKeyModes({ environment, live, secretKey, publishableKey })
+  assertSafeKey(secretKey, { allowLive: live })
 
   const stripe = createStripe(secretKey)
   const account = await verifyAccount(stripe)
@@ -86,7 +88,6 @@ export async function runSetup({ environment, envFile, live, yes }, deps) {
   writeEnvFileAtomic(envFile, upsertEnv(text, updates))
   const keysWritten = Object.keys(updates)
 
-  assertSafeKey(secretKey, { allowLive: live })
   const catalogChanges = await sync({ stripe, frontendOrigin })
 
   log('')

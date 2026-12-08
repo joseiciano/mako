@@ -3,7 +3,7 @@
 // are appended; the write is a temp file plus rename with mode 0600.
 
 import { execFileSync } from 'node:child_process'
-import { chmodSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { accessSync, chmodSync, constants, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 
 const ASSIGNMENT = /^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)=(.*)$/
@@ -14,7 +14,7 @@ function unquote(raw) {
   if ((first === '"' || first === "'") && value.length >= 2 && value.endsWith(first)) {
     return value.slice(1, -1)
   }
-  return value
+  return value.replace(/\s+#.*$/, '')
 }
 
 export function parseEnv(text) {
@@ -71,6 +71,16 @@ export function assertGitignored(path) {
     execFileSync('git', ['check-ignore', '-q', '--', basename(target)], { cwd: dirname(target), stdio: 'ignore' })
   } catch {
     throw new Error(`Refusing to write ${path}: git does not report it as ignored. Use a gitignored env file such as .env.staging.`)
+  }
+}
+
+export function assertWritable(path) {
+  const target = realpathSync(path)
+  try {
+    accessSync(target, constants.W_OK)
+    accessSync(dirname(target), constants.W_OK)
+  } catch {
+    throw new Error(`Cannot write ${path}: the file and its directory must be writable. Fix this before running, because Stripe shows a signing secret only once.`)
   }
 }
 
