@@ -16,6 +16,34 @@ export class PaymentPackageNotFoundError extends Error {
   }
 }
 
+export class CatalogPriceMissingError extends Error {
+  constructor(readonly lookupKey: string) {
+    super(`No active Stripe price exists for catalog lookup key "${lookupKey}". Run the catalog sync script.`)
+    this.name = 'CatalogPriceMissingError'
+  }
+}
+
+export class StripeCustomerUserNotFoundError extends Error {
+  constructor(readonly userId: string) {
+    super(`No active user exists for id "${userId}", so no Stripe Customer can be linked.`)
+    this.name = 'StripeCustomerUserNotFoundError'
+  }
+}
+
+export class CheckoutSessionNotFoundError extends Error {
+  constructor(message = 'The requested checkout session was not found.') {
+    super(message)
+    this.name = 'CheckoutSessionNotFoundError'
+  }
+}
+
+export class CheckoutConfigurationError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'CheckoutConfigurationError'
+  }
+}
+
 export class PaymentValidationError extends Error {
   constructor(message: string) {
     super(message)

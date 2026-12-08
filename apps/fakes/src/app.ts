@@ -4,7 +4,7 @@ import { handleRecordingDownload } from './routes/recording-download.ts'
 import { handleRealtimeRecordings } from './routes/realtime-recordings.ts'
 import { handleRealtimeRooms } from './routes/realtime-rooms.ts'
 import { handleRealtimeWebhooks } from './routes/realtime-webhooks.ts'
-import { handleStripeWebhook } from './routes/stripe-webhook.ts'
+import { handleStripeCheckoutCompleted, handleStripeWebhook } from './routes/stripe-webhook.ts'
 
 const AI_PREFIX = /^\/client\/v4\/accounts\/[^/]+(?=\/ai\/)/
 const REALTIME_KIT_PREFIX = /^\/client\/v4\/accounts\/[^/]+\/realtime\/kit\/[^/]+/
@@ -15,7 +15,11 @@ export const handleRequest: FakeHandler = async (request) => {
   if (pathname === '/health') return jsonResponse({ ok: true })
 
   if (pathname.startsWith('/stripe/')) {
-    return (await handleStripeWebhook(request, pathname)) ?? notFound()
+    return (
+      (await handleStripeWebhook(request, pathname)) ??
+      (await handleStripeCheckoutCompleted(request, pathname)) ??
+      notFound()
+    )
   }
 
   if (pathname.startsWith('/realtimekit/')) {

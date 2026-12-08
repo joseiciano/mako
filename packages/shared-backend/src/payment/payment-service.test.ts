@@ -1,18 +1,18 @@
 import { describe, expect, it, vi } from 'vitest'
+import { creditPackageListResponseSchema } from '@mako/shared'
 import { CREDIT_PACKAGES } from './credit-packages'
 import { PaymentService } from './payment-service'
 import { CreditIdempotencyConflictError } from '../credit/types'
-import {
-  PaymentPackageNotFoundError,
-  PaymentUnauthorizedError,
-  PaymentWebhookSignatureError,
-} from './types'
-import type { CreditService } from '../credit/credit-service'
+import { PaymentWebhookSignatureError } from './types'
+import { CreditService } from '../credit/credit-service'
+import { CreditRepository } from '../credit/credit-repository'
+import type { QueryResult, SqlQuery, SqlQueryExecutor } from '../index'
 import type { Stripe } from 'stripe'
 
 function createMockStripe(overrides: Partial<Stripe> = {}): Stripe {
   return {
     paymentIntents: { create: vi.fn() },
+    customers: { create: vi.fn() },
     webhooks: { constructEventAsync: vi.fn() },
     ...overrides,
   } as unknown as Stripe
@@ -23,7 +23,6 @@ function createMockCreditService(): CreditService {
 }
 
 const noopLogger = { info() {}, error() {} }
-const session = { userId: 'user-123', email: 'a@b.com' }
 
 describe('PaymentService', function paymentServiceSuite() {
   describe('listPackages', function listPackagesSuite() {
@@ -36,7 +35,7 @@ describe('PaymentService', function paymentServiceSuite() {
 
       expect(packages).toHaveLength(3)
       expect(packages[0]).toEqual({
-        package_id: 'credits_5',
+        package_id: 'mako_credits_5',
         display_name: '5 Credits',
         amount_cents: 2500,
         credits_granted: 5,
@@ -44,46 +43,37 @@ describe('PaymentService', function paymentServiceSuite() {
     })
   })
 
-  describe('createPaymentIntent', function createPaymentIntentSuite() {
-    it('throws PaymentUnauthorizedError when session is null', async function testUnauthorized() {
-      const stripe = createMockStripe()
-      const creditService = createMockCreditService()
-      const service = new PaymentService(stripe, creditService, CREDIT_PACKAGES, noopLogger)
+  describe('packages response contract', function packagesContractSuite() {
+    it('serves catalog lookup keys inside the unchanged { packages } response shape', function testShape() {
+      const service = new PaymentService(createMockStripe(), createMockCreditService(), CREDIT_PACKAGES, noopLogger)
 
-      await expect(service.createPaymentIntent(null, 'credits_5')).rejects.toBeInstanceOf(PaymentUnauthorizedError)
-    })
+      const body = creditPackageListResponseSchema.parse({ packages: service.listPackages() })
 
-    it('throws PaymentPackageNotFoundError for unknown package_id', async function testUnknownPackage() {
-      const stripe = createMockStripe()
-      const creditService = createMockCreditService()
-      const service = new PaymentService(stripe, creditService, CREDIT_PACKAGES, noopLogger)
-
-      await expect(service.createPaymentIntent(session, 'unknown')).rejects.toBeInstanceOf(PaymentPackageNotFoundError)
-    })
-
-    it('calls stripe.paymentIntents.create with correct amount, currency, and metadata', async function testCreateIntent() {
-      const stripe = createMockStripe()
-      const creditService = createMockCreditService()
-      const service = new PaymentService(stripe, creditService, CREDIT_PACKAGES, noopLogger)
-
-      const mockPaymentIntent = { id: 'pi_123', client_secret: 'secret_123' }
-      vi.mocked(stripe.paymentIntents.create).mockResolvedValue(mockPaymentIntent as any)
-
-      const result = await service.createPaymentIntent(session, 'credits_5')
-
-      expect(stripe.paymentIntents.create).toHaveBeenCalledWith({
-        amount: 2500,
-        currency: 'usd',
-        metadata: {
-          package_id: 'credits_5',
-          user_id: 'user-123',
-        },
-      })
-      expect(result).toEqual({ client_secret: 'secret_123' })
+      expect(body.packages.map(function id(p) { return p.package_id })).toEqual(['mako_credits_5', 'mako_credits_10', 'mako_credits_20'])
+      expect(Object.keys(body.packages[0]).sort()).toEqual(['amount_cents', 'credits_granted', 'display_name', 'package_id'])
     })
   })
 
   describe('handleWebhook', function handleWebhookSuite() {
+    it('legacy credits_N package ids resolve through the alias map and grant the catalog credits', async function testLegacyAlias() {
+      const stripe = createMockStripe()
+      const creditService = createMockCreditService()
+      const service = new PaymentService(stripe, creditService, CREDIT_PACKAGES, noopLogger)
+      const event = {
+        type: 'payment_intent.succeeded',
+        data: { object: { id: 'pi_old', amount_received: 4500, metadata: { package_id: 'credits_10', user_id: 'user-123' } } },
+      }
+      vi.mocked(stripe.webhooks.constructEventAsync).mockResolvedValue(event as unknown as Stripe.Event)
+
+      await service.handleWebhook('raw-body', 'sig', 'whsec')
+
+      expect(creditService.grantCredits).toHaveBeenCalledWith(expect.objectContaining({
+        creditsGranted: 10,
+        stripeSourceId: 'pi_old',
+        sourceType: 'payment_intent',
+      }))
+    })
+
     it('payment_intent.succeeded calls creditService.grantCredits with correct args', async function testSucceededGrantsCredits() {
       const stripe = createMockStripe()
       const creditService = createMockCreditService()
@@ -95,7 +85,7 @@ describe('PaymentService', function paymentServiceSuite() {
           object: {
             id: 'pi_1',
             amount_received: 2500,
-            metadata: { package_id: 'credits_5', user_id: 'user-123' },
+            metadata: { package_id: 'mako_credits_5', user_id: 'user-123' },
           },
         },
       }
@@ -107,8 +97,61 @@ describe('PaymentService', function paymentServiceSuite() {
         userId: 'user-123',
         amount: 2500,
         creditsGranted: 5,
+        stripeSourceId: 'pi_1',
+        sourceType: 'payment_intent',
         stripePaymentIntentId: 'pi_1',
       })
+    })
+
+    it('legacy payment_intent.succeeded grants once and a replayed event adds no credits', async function testLegacyReplayGrantsOnce() {
+      const seenSources = new Set<string>()
+      let balance = 0
+      const queryExecutor: SqlQueryExecutor = {
+        async query<Row>(query: SqlQuery): Promise<QueryResult<Row>> {
+          if (query.text.includes('INSERT INTO credit_transactions')) {
+            const sourceId = String(query.values[2])
+            if (seenSources.has(sourceId)) {
+              return { rows: [], rowCount: 0 } as QueryResult<Row>
+            }
+            seenSources.add(sourceId)
+            return {
+              rows: [{
+                id: query.values[0],
+                user_id: query.values[1],
+                amount: query.values[5],
+                credits_granted: query.values[6],
+                status: 'succeeded',
+                created_at: '2026-01-01T00:00:00.000Z',
+              }],
+              rowCount: 1,
+            } as QueryResult<Row>
+          }
+          if (query.text.includes('SET credits = credits + $2')) {
+            balance += Number(query.values[1])
+            return { rows: [{ id: query.values[0], credits: balance }], rowCount: 1 } as QueryResult<Row>
+          }
+          return { rows: [], rowCount: 0 } as QueryResult<Row>
+        },
+      }
+      const creditService = new CreditService(new CreditRepository(queryExecutor), queryExecutor)
+      const stripe = createMockStripe()
+      const service = new PaymentService(stripe, creditService, CREDIT_PACKAGES, noopLogger)
+      const event = {
+        type: 'payment_intent.succeeded',
+        data: {
+          object: {
+            id: 'pi_replay',
+            amount_received: 2500,
+            metadata: { package_id: 'credits_5', user_id: 'user-123' },
+          },
+        },
+      }
+      vi.mocked(stripe.webhooks.constructEventAsync).mockResolvedValue(event as unknown as Stripe.Event)
+
+      await service.handleWebhook('raw-body', 'sig', 'whsec')
+      await service.handleWebhook('raw-body', 'sig', 'whsec')
+
+      expect(balance).toBe(5)
     })
 
     it('idempotent duplicate does not rethrow and does not double-grant', async function testIdempotentDuplicate() {
@@ -227,6 +270,190 @@ describe('PaymentService', function paymentServiceSuite() {
       vi.mocked(stripe.webhooks.constructEventAsync).mockRejectedValue(new Error('bad signature'))
 
       await expect(service.handleWebhook('raw-body', 'sig', 'whsec')).rejects.toBeInstanceOf(PaymentWebhookSignatureError)
+    })
+  })
+})
+
+describe('PaymentService checkout webhook dispatch', function checkoutDispatchSuite() {
+  function checkoutSession(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 'cs_test_1',
+      mode: 'payment',
+      payment_status: 'paid',
+      client_reference_id: 'user-1',
+      customer: 'cus_1',
+      payment_intent: 'pi_1',
+      amount_total: 2500,
+      currency: 'usd',
+      metadata: { user_id: 'user-1', lookup_key: 'mako_credits_5', kind: 'credit_pack' },
+      line_items: { data: [{ price: { lookup_key: 'mako_credits_5' }, quantity: 1 }] },
+      ...overrides,
+    }
+  }
+
+  function setupDispatch(type: string, object: Record<string, unknown>) {
+    const retrieve = vi.fn().mockResolvedValue(checkoutSession())
+    const stripe = createMockStripe({ checkout: { sessions: { retrieve } } } as unknown as Partial<Stripe>)
+    const creditService = createMockCreditService()
+    const logger = { info: vi.fn(), error: vi.fn() }
+    vi.mocked(stripe.webhooks.constructEventAsync).mockResolvedValue({ type, data: { object } } as unknown as Stripe.Event)
+    const service = new PaymentService(stripe, creditService, CREDIT_PACKAGES, logger)
+    return { service, creditService, logger, retrieve }
+  }
+
+  const webhook = (service: PaymentService) => service.handleWebhook('raw-body', 'sig', 'whsec')
+
+  it('a paid checkout.session.completed grants the pack once', async function testPaidCompleted() {
+    const { service, creditService } = setupDispatch('checkout.session.completed', checkoutSession())
+
+    await webhook(service)
+
+    expect(creditService.grantCredits).toHaveBeenCalledTimes(1)
+    expect(creditService.grantCredits).toHaveBeenCalledWith(
+      expect.objectContaining({ stripeSourceId: 'cs_test_1', sourceType: 'checkout_session', creditsGranted: 5 }),
+    )
+  })
+
+  it('an unpaid completed grants nothing, logs awaiting_async_payment at info, and does not retrieve', async function testUnpaid() {
+    const { service, creditService, logger, retrieve } = setupDispatch(
+      'checkout.session.completed',
+      checkoutSession({ payment_status: 'unpaid' }),
+    )
+
+    await webhook(service)
+
+    expect(creditService.grantCredits).not.toHaveBeenCalled()
+    expect(retrieve).not.toHaveBeenCalled()
+    expect(logger.error).not.toHaveBeenCalled()
+    expect(logger.info).toHaveBeenCalledWith('checkout.session.awaiting_async_payment', expect.objectContaining({ sessionId: 'cs_test_1' }))
+  })
+
+  it('async_payment_succeeded grants the pack', async function testAsyncSucceeded() {
+    const { service, creditService } = setupDispatch('checkout.session.async_payment_succeeded', checkoutSession())
+
+    await webhook(service)
+
+    expect(creditService.grantCredits).toHaveBeenCalledTimes(1)
+  })
+
+  it('completed followed by async_payment_succeeded reuses the session id, so the ledger sees one source id', async function testSameSourceId() {
+    const { service, creditService } = setupDispatch('checkout.session.completed', checkoutSession())
+    await webhook(service)
+    const stripe = (service as unknown as { stripe: Stripe }).stripe
+    vi.mocked(stripe.webhooks.constructEventAsync).mockResolvedValue({
+      type: 'checkout.session.async_payment_succeeded',
+      data: { object: checkoutSession() },
+    } as unknown as Stripe.Event)
+    vi.mocked(creditService.grantCredits).mockRejectedValueOnce(new CreditIdempotencyConflictError())
+
+    await webhook(service)
+
+    const sourceIds = vi.mocked(creditService.grantCredits).mock.calls.map(function id(call) { return call[0].stripeSourceId })
+    expect(sourceIds).toEqual(['cs_test_1', 'cs_test_1'])
+  })
+
+  it('async_payment_failed logs an error with session and user ids and grants nothing', async function testAsyncFailed() {
+    const { service, creditService, logger } = setupDispatch('checkout.session.async_payment_failed', checkoutSession())
+
+    await webhook(service)
+
+    expect(creditService.grantCredits).not.toHaveBeenCalled()
+    expect(logger.error).toHaveBeenCalledWith(
+      'checkout.session.async_payment_failed',
+      expect.objectContaining({ sessionId: 'cs_test_1', userId: 'user-1' }),
+    )
+  })
+
+  it.each([
+    'checkout.session.completed',
+    'checkout.session.async_payment_succeeded',
+    'checkout.session.async_payment_failed',
+  ])('%s with a non-payment mode is acknowledged and ignored', async function testNonPayment(type) {
+    const { service, creditService, logger, retrieve } = setupDispatch(type, checkoutSession({ mode: 'subscription' }))
+
+    await webhook(service)
+
+    expect(creditService.grantCredits).not.toHaveBeenCalled()
+    expect(retrieve).not.toHaveBeenCalled()
+    expect(logger.error).not.toHaveBeenCalled()
+  })
+
+  it('an unfulfillable session resolves without throwing and logs the error', async function testUnfulfillable() {
+    const { service, creditService, logger } = setupDispatch('checkout.session.completed', checkoutSession())
+    const stripe = (service as unknown as { stripe: Stripe }).stripe
+    vi.mocked(stripe.checkout.sessions.retrieve).mockResolvedValue(checkoutSession({ amount_total: 1 }) as never)
+
+    await expect(webhook(service)).resolves.toBeUndefined()
+
+    expect(creditService.grantCredits).not.toHaveBeenCalled()
+    expect(logger.error).toHaveBeenCalledWith('checkout.session.unfulfillable', expect.objectContaining({ reason: 'amount_mismatch' }))
+  })
+
+  it('a Stripe retrieval error rejects so the webhook can return 5xx', async function testStripeError() {
+    const { service, retrieve } = setupDispatch('checkout.session.completed', checkoutSession())
+    retrieve.mockRejectedValue(new Error('stripe down'))
+
+    await expect(webhook(service)).rejects.toThrow('stripe down')
+  })
+
+  it('a database error rejects so the webhook can return 5xx', async function testDatabaseError() {
+    const { service, creditService } = setupDispatch('checkout.session.completed', checkoutSession())
+    vi.mocked(creditService.grantCredits).mockRejectedValue(new Error('db down'))
+
+    await expect(webhook(service)).rejects.toThrow('db down')
+  })
+
+  it('production configuration ignores event line items and retrieves', async function testProductionRetrieves() {
+    const { service, retrieve } = setupDispatch('checkout.session.completed', checkoutSession())
+
+    await webhook(service)
+
+    expect(retrieve).toHaveBeenCalledWith('cs_test_1', { expand: ['line_items'] })
+  })
+
+  it('local configuration uses event line items without retrieving', async function testLocalSeam() {
+    const stripe = createMockStripe({ checkout: { sessions: { retrieve: vi.fn() } } } as unknown as Partial<Stripe>)
+    const creditService = createMockCreditService()
+    vi.mocked(stripe.webhooks.constructEventAsync).mockResolvedValue({
+      type: 'checkout.session.completed',
+      data: { object: checkoutSession() },
+    } as unknown as Stripe.Event)
+    const service = new PaymentService(stripe, creditService, CREDIT_PACKAGES, noopLogger, { trustEventLineItems: true })
+
+    await webhook(service)
+
+    expect(stripe.checkout.sessions.retrieve).not.toHaveBeenCalled()
+    expect(creditService.grantCredits).toHaveBeenCalledTimes(1)
+  })
+
+  describe('legacy payment_intent.succeeded filter', function legacyFilterSuite() {
+    it('a Checkout-created PaymentIntent (lookup_key and kind, no package_id) is acknowledged without a grant or error log', async function testCheckoutIntent() {
+      const { service, creditService, logger } = setupDispatch('payment_intent.succeeded', {
+        id: 'pi_1',
+        amount_received: 2500,
+        metadata: { user_id: 'user-1', lookup_key: 'mako_credits_5', kind: 'credit_pack' },
+      })
+
+      await webhook(service)
+
+      expect(creditService.grantCredits).not.toHaveBeenCalled()
+      expect(logger.error).not.toHaveBeenCalled()
+    })
+
+    it('a legacy PaymentIntent with package_id still grants once', async function testLegacyStillGrants() {
+      const { service, creditService, logger } = setupDispatch('payment_intent.succeeded', {
+        id: 'pi_old',
+        amount_received: 2500,
+        metadata: { package_id: 'credits_5', user_id: 'user-1' },
+      })
+
+      await webhook(service)
+
+      expect(creditService.grantCredits).toHaveBeenCalledTimes(1)
+      expect(creditService.grantCredits).toHaveBeenCalledWith(
+        expect.objectContaining({ stripeSourceId: 'pi_old', sourceType: 'payment_intent' }),
+      )
+      expect(logger.error).not.toHaveBeenCalled()
     })
   })
 })

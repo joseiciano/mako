@@ -6,7 +6,7 @@ export default mergeConfig(
   defineConfig({
     test: {
       name: '@mako/shared-backend',
-      include: ['src/**/*.test.ts'],
+      include: ['src/**/*.test.ts', 'scripts/**/*.test.ts'],
       exclude: ['**/*.integration.test.ts'],
     },
   }),

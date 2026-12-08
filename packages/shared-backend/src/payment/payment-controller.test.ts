@@ -1,0 +1,171 @@
+import { Hono } from 'hono'
+import { describe, expect, it, vi } from 'vitest'
+import type { CheckoutService } from './checkout-service'
+import { registerPaymentController } from './payment-controller'
+import type { PaymentService } from './payment-service'
+import {
+  CatalogPriceMissingError,
+  CheckoutConfigurationError,
+  CheckoutSessionNotFoundError,
+  PaymentPackageNotFoundError,
+  PaymentWebhookSignatureError,
+  type AccountSession,
+} from './types'
+
+const session = { userId: 'user-1' } as unknown as AccountSession
+
+function setup(resolved: AccountSession | null = session) {
+  const createCheckoutSession = vi.fn().mockResolvedValue({ client_secret: 'cs_secret_1' })
+  const getCheckoutSessionStatus = vi.fn().mockResolvedValue({ status: 'open', payment_status: 'unpaid', fulfilled: false })
+  const checkout = { createCheckoutSession, getCheckoutSessionStatus } as unknown as CheckoutService
+  const app = new Hono<{ Bindings: Record<string, unknown> }>()
+  registerPaymentController(app, {
+    createService: () => ({}) as PaymentService,
+    createCheckoutService: () => checkout,
+    resolveSession: () => resolved,
+    getWebhookSecret: () => undefined,
+  })
+  return { app, createCheckoutSession, getCheckoutSessionStatus }
+}
+
+function post(app: Hono<{ Bindings: Record<string, unknown> }>, body: unknown) {
+  return app.request('/api/payments/checkout-session', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  })
+}
+
+describe('POST /api/payments/checkout-session', function createRouteSuite() {
+  it('returns the client secret for the signed-in user', async function testSuccess() {
+    const { app, createCheckoutSession } = setup()
+
+    const res = await post(app, { lookup_key: 'mako_credits_10' })
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ client_secret: 'cs_secret_1' })
+    expect(createCheckoutSession).toHaveBeenCalledWith('user-1', 'mako_credits_10')
+  })
+
+  it('returns 401 without a session and does not call the service', async function testUnauthenticated() {
+    const { app, createCheckoutSession } = setup(null)
+
+    const res = await post(app, { lookup_key: 'mako_credits_10' })
+
+    expect(res.status).toBe(401)
+    expect(createCheckoutSession).not.toHaveBeenCalled()
+  })
+
+  it('returns 400 for malformed JSON and for a body without a lookup key', async function testBadBody() {
+    const { app, createCheckoutSession } = setup()
+
+    expect((await post(app, '{not json')).status).toBe(400)
+    expect((await post(app, {})).status).toBe(400)
+    expect(createCheckoutSession).not.toHaveBeenCalled()
+  })
+
+  it('returns 400 for an unknown or non-pack key', async function testUnknownKey() {
+    const { app, createCheckoutSession } = setup()
+    createCheckoutSession.mockRejectedValue(new PaymentPackageNotFoundError())
+
+    expect((await post(app, { lookup_key: 'nope' })).status).toBe(400)
+  })
+
+  it('returns 500 when the Stripe price is missing', async function testMissingPrice() {
+    const { app, createCheckoutSession } = setup()
+    createCheckoutSession.mockRejectedValue(new CatalogPriceMissingError('mako_credits_10'))
+
+    const res = await post(app, { lookup_key: 'mako_credits_10' })
+
+    expect(res.status).toBe(500)
+    expect((await res.json()) as { error: string }).toEqual({ error: expect.stringContaining('mako_credits_10') })
+  })
+
+  it('returns 500 with a clear error when FRONTEND_ORIGIN is not configured', async function testMissingOrigin() {
+    const { app, createCheckoutSession } = setup()
+    createCheckoutSession.mockRejectedValue(
+      new CheckoutConfigurationError('FRONTEND_ORIGIN is not configured; cannot build the checkout return URL.'),
+    )
+
+    const res = await post(app, { lookup_key: 'mako_credits_10' })
+
+    expect(res.status).toBe(500)
+    expect((await res.json()) as { error: string }).toEqual({ error: expect.stringContaining('FRONTEND_ORIGIN') })
+  })
+})
+
+describe('GET /api/payments/checkout-session/:id', function statusRouteSuite() {
+  it('returns the status for the owner', async function testOwner() {
+    const { app, getCheckoutSessionStatus } = setup()
+
+    const res = await app.request('/api/payments/checkout-session/cs_test_1')
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ status: 'open', payment_status: 'unpaid', fulfilled: false })
+    expect(getCheckoutSessionStatus).toHaveBeenCalledWith('user-1', 'cs_test_1')
+  })
+
+  it('passes the fulfilled flag through', async function testFulfilledFlag() {
+    const { app, getCheckoutSessionStatus } = setup()
+    getCheckoutSessionStatus.mockResolvedValue({ status: 'complete', payment_status: 'paid', fulfilled: true })
+
+    const res = await app.request('/api/payments/checkout-session/cs_test_1')
+
+    expect(await res.json()).toEqual({ status: 'complete', payment_status: 'paid', fulfilled: true })
+  })
+
+  it('returns 401 without a session', async function testUnauthenticated() {
+    const { app, getCheckoutSessionStatus } = setup(null)
+
+    const res = await app.request('/api/payments/checkout-session/cs_test_1')
+
+    expect(res.status).toBe(401)
+    expect(getCheckoutSessionStatus).not.toHaveBeenCalled()
+  })
+
+  it("returns 404 for another user's or a missing session", async function testNotFound() {
+    const { app, getCheckoutSessionStatus } = setup()
+    getCheckoutSessionStatus.mockRejectedValue(new CheckoutSessionNotFoundError())
+
+    const res = await app.request('/api/payments/checkout-session/cs_test_other')
+
+    expect(res.status).toBe(404)
+  })
+})
+
+describe('POST /api/payments/webhook', function webhookRouteSuite() {
+  function setupWebhook(handleWebhook: ReturnType<typeof vi.fn>) {
+    const app = new Hono<{ Bindings: Record<string, unknown> }>()
+    registerPaymentController(app, {
+      createService: () => ({ handleWebhook }) as unknown as PaymentService,
+      createCheckoutService: () => ({}) as CheckoutService,
+      resolveSession: () => null,
+      getWebhookSecret: () => 'whsec_test',
+    })
+    return app
+  }
+
+  const send = (app: Hono<{ Bindings: Record<string, unknown> }>) =>
+    app.request('/api/payments/webhook', { method: 'POST', headers: { 'stripe-signature': 'sig' }, body: '{}' })
+
+  it('returns 200 when the event is handled, including unfulfillable sessions that resolve', async function testAck() {
+    const handleWebhook = vi.fn().mockResolvedValue(undefined)
+
+    const res = await send(setupWebhook(handleWebhook))
+
+    expect(res.status).toBe(200)
+    expect(handleWebhook).toHaveBeenCalledWith('{}', 'sig', 'whsec_test')
+  })
+
+  it('returns 500 on a transient Stripe or database error so Stripe retries', async function testTransient() {
+    const res = await send(setupWebhook(vi.fn().mockRejectedValue(new Error('db down'))))
+
+    expect(res.status).toBe(500)
+  })
+
+  it('returns 400 for a failed signature', async function testSignature() {
+    const res = await send(setupWebhook(vi.fn().mockRejectedValue(new PaymentWebhookSignatureError())))
+
+    expect(res.status).toBe(400)
+  })
+})

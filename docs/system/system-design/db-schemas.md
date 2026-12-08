@@ -34,6 +34,7 @@ The `"user"` schema extends the default **Better Auth** requirements to include 
 - **`free_ai_interviews`**: `integer` (Default: 1) - Remaining free AI-led interviews.
 - **`companies`**: `boolean` (Default: false) - Flag indicating if the user is authorized to conduct interviews. This is the verified-interviewer eligibility flag: an admin approval of an interviewer application sets `companies = true`. It is distinct from the `user_companies` employment history table.
 - **`isAdmin`**: `boolean` (Not Null, Default: false) - Server-owned admin flag. Better Auth registers it with `input: false`; there is no client write path. Set only through the SQL runbook in `docs/operations/admin-access.md`.
+- **`stripe_customer_id`**: `text` (Optional) - ID of the user's single Stripe Customer, created on first need and never overwritten once set.
 - **`createdAt`**: `timestamptz` - Account creation date.
 - **`updatedAt`**: `timestamptz` - Last profile update.
 - **`deleted_at`**: `timestamptz`
@@ -41,6 +42,7 @@ The `"user"` schema extends the default **Better Auth** requirements to include 
 Constraints:
 
 - `email` is unique.
+- `stripe_customer_id` is unique where it is not null (index `idx_user_stripe_customer_id`).
 - `credits >= 0`
 - `free_standard_interviews >= 0`
 - `free_ai_interviews >= 0`
@@ -321,7 +323,9 @@ Logs for financial history and credit fulfillment via Stripe.
 
 - **`id`**: `uuid` (Primary Key)
 - **`user_id`**: `uuid` (Foreign Key -> `"user".id`)
-- **`stripe_payment_intent_id`**: `text` (Unique) - Reference for the Stripe transaction.
+- **`stripe_payment_intent_id`**: `text` (Nullable, Unique when set) - PaymentIntent reference. Null for grants that have no PaymentIntent, such as invoice grants.
+- **`stripe_source_id`**: `text` (Unique) - Idempotency key for the grant: the PaymentIntent, Checkout Session, or invoice ID.
+- **`source_type`**: `text` - Kind of `stripe_source_id` ('payment_intent', 'checkout_session', 'invoice').
 - **`amount`**: `integer` - Amount paid in cents.
 - **`credits_granted`**: `integer` - Number of credits added to the user's balance.
 - **`status`**: `text` - Transaction status ('succeeded', 'pending', 'failed').
@@ -329,7 +333,9 @@ Logs for financial history and credit fulfillment via Stripe.
 
 Constraints:
 
-- `stripe_payment_intent_id` is unique across all rows.
+- `stripe_payment_intent_id` is unique across all rows where it is not null.
+- `stripe_source_id` is unique across all rows and not null; existing rows were backfilled from `stripe_payment_intent_id`.
+- `source_type IN ('payment_intent', 'checkout_session', 'invoice')` and not null.
 - `credits_granted >= 0`.
 - `amount >= 0`.
 - `status IN ('succeeded', 'pending', 'failed')`.
@@ -337,6 +343,7 @@ Constraints:
 Indexes:
 
 - `idx_credit_transactions_stripe_payment_intent_id` unique on (`stripe_payment_intent_id`)
+- `idx_credit_transactions_stripe_source_id` unique on (`stripe_source_id`)
 - `idx_credit_transactions_user_id_created_at` on (`user_id`, `created_at DESC`)
 
 ### Premium_Interviewer_Slots

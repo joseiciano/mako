@@ -1,12 +1,17 @@
 import {
-  createPaymentIntentRequestSchema,
-  createPaymentIntentResponseSchema,
+  checkoutSessionStatusResponseSchema,
+  createCheckoutSessionRequestSchema,
+  createCheckoutSessionResponseSchema,
   creditPackageListResponseSchema,
 } from '@mako/shared'
 import type { Context, Hono } from 'hono'
 import { ZodError } from 'zod'
+import type { CheckoutService } from './checkout-service'
 import type { PaymentService } from './payment-service'
 import {
+  CatalogPriceMissingError,
+  CheckoutConfigurationError,
+  CheckoutSessionNotFoundError,
   PaymentPackageNotFoundError,
   PaymentUnauthorizedError,
   PaymentValidationError,
@@ -18,6 +23,7 @@ type ControllerBindings = Record<string, unknown>
 
 export type PaymentControllerOptions<Bindings extends ControllerBindings> = {
   createService: (context: { bindings: Bindings }) => PaymentService
+  createCheckoutService: (context: { bindings: Bindings }) => CheckoutService
   resolveSession: (
     context: Context<{ Bindings: Bindings }>,
   ) => Promise<AccountSession | null> | AccountSession | null
@@ -42,20 +48,34 @@ export function registerPaymentController<Bindings extends ControllerBindings>(
     }
   })
 
-  app.post('/api/payments/create-intent', async function createIntentHandler(c) {
+  app.post('/api/payments/checkout-session', async function createCheckoutSessionHandler(c) {
     const session = await options.resolveSession(c)
     if (!session) {
       return c.json({ error: 'Authentication is required.' }, 401)
     }
-    const paymentService = options.createService({ bindings: c.env })
     const jsonBody = await readRequestBody(c)
     if (jsonBody === null) {
       return c.json({ error: 'Request body must be valid JSON.' }, 400)
     }
     try {
-      const parsedBody = createPaymentIntentRequestSchema.parse(jsonBody)
-      const result = await paymentService.createPaymentIntent(session, parsedBody.package_id)
-      return c.json(createPaymentIntentResponseSchema.parse(result), 200)
+      const parsedBody = createCheckoutSessionRequestSchema.parse(jsonBody)
+      const checkoutService = options.createCheckoutService({ bindings: c.env })
+      const result = await checkoutService.createCheckoutSession(session.userId, parsedBody.lookup_key)
+      return c.json(createCheckoutSessionResponseSchema.parse(result), 200)
+    } catch (error) {
+      return toPaymentErrorResponse(c, error)
+    }
+  })
+
+  app.get('/api/payments/checkout-session/:id', async function getCheckoutSessionHandler(c) {
+    const session = await options.resolveSession(c)
+    if (!session) {
+      return c.json({ error: 'Authentication is required.' }, 401)
+    }
+    try {
+      const checkoutService = options.createCheckoutService({ bindings: c.env })
+      const result = await checkoutService.getCheckoutSessionStatus(session.userId, c.req.param('id'))
+      return c.json(checkoutSessionStatusResponseSchema.parse(result), 200)
     } catch (error) {
       return toPaymentErrorResponse(c, error)
     }
@@ -104,6 +124,12 @@ function toPaymentErrorResponse(context: Context, error: unknown) {
   }
   if (error instanceof PaymentWebhookSignatureError) {
     return context.json({ error: error.message }, 400)
+  }
+  if (error instanceof CheckoutSessionNotFoundError) {
+    return context.json({ error: error.message }, 404)
+  }
+  if (error instanceof CatalogPriceMissingError || error instanceof CheckoutConfigurationError) {
+    return context.json({ error: error.message }, 500)
   }
   return context.json({ error: 'Unexpected payment error.' }, 500)
 }

@@ -28,22 +28,8 @@ export class CreditService {
     private readonly createId: CreditIdFactory = defaultCreateId,
   ) {}
 
-  async grantCredits(
-    inputOrUserId: GrantCreditsInput | string,
-    amount?: number,
-    creditsGranted?: number,
-    stripePaymentIntentId?: string,
-  ): Promise<GrantCreditsResult> {
-    const input = parseGrantCreditsInput(
-      typeof inputOrUserId === 'string'
-        ? {
-            userId: inputOrUserId,
-            amount,
-            creditsGranted,
-            stripePaymentIntentId,
-          }
-        : inputOrUserId,
-    )
+  async grantCredits(grantInput: GrantCreditsInput): Promise<GrantCreditsResult> {
+    const input = parseGrantCreditsInput(grantInput)
 
     await this.queryExecutor.query(createSqlQuery('BEGIN;'))
 

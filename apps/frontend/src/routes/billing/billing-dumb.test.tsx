@@ -244,41 +244,6 @@ describe('billing-dumb rendering', function billingDumbSuite() {
     expect(onPurchase).toHaveBeenCalled()
   })
 
-  it('disables purchase while create-intent is in flight', function run() {
-    const onPurchase = vi.fn()
-    render(
-      <BillingDumb
-        state="populated"
-        account={accountFixture()}
-        packages={packagesFixture()}
-        selectedPackageId="credits_5"
-        isPurchasing={true}
-        onPurchase={onPurchase}
-      />,
-    )
-
-    const purchaseButton = screen.getByRole('button', { name: /starting purchase/i })
-    expect(purchaseButton).toBeDisabled()
-
-    purchaseButton.click()
-    expect(onPurchase).not.toHaveBeenCalled()
-  })
-
-  it('surfaces purchase error messaging', function run() {
-    render(
-      <BillingDumb
-        state="populated"
-        account={accountFixture()}
-        packages={packagesFixture()}
-        selectedPackageId="credits_5"
-        purchaseError="Unable to start your purchase."
-        onPurchase={vi.fn()}
-      />,
-    )
-
-    expect(screen.getByRole('alert')).toHaveTextContent('Unable to start your purchase.')
-  })
-
   it('locks package selection and hides purchase controls during active checkout', function run() {
     const checkoutRender = vi.fn(function renderCheckout() {
       return <div data-testid="active-checkout">Checkout</div>

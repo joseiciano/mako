@@ -86,3 +86,56 @@ describe('signed payment-success webhook', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 })
+
+describe('signed checkout-completed webhook', () => {
+  const sendCheckout = (body: unknown) =>
+    handleRequest(
+      new Request('http://fakes.test/stripe/checkout-completed', { method: 'POST', body: JSON.stringify(body) }),
+    )
+
+  it('posts a signed checkout.session.completed with embedded line items the backend verifier accepts', async () => {
+    const sent: { url: string; signature: string; payload: string }[] = []
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      sent.push({
+        url,
+        signature: (init.headers as Record<string, string>)['stripe-signature'],
+        payload: init.body as string,
+      })
+      return new Response('{"received":true}', { status: 200 })
+    })
+
+    const response = await sendCheckout({ session_id: 'cs_local_1', user_id: 'u1', lookup_key: 'mako_credits_5', amount_cents: 2500 })
+
+    expect(response.status).toBe(200)
+    expect(sent).toHaveLength(1)
+    expect(sent[0].url).toBe('http://backend.test/api/payments/webhook')
+    const event = await stripe.webhooks.constructEventAsync(sent[0].payload, sent[0].signature, SECRET)
+    expect(event.type).toBe('checkout.session.completed')
+    expect(event.data.object).toMatchObject({
+      id: 'cs_local_1',
+      mode: 'payment',
+      payment_status: 'paid',
+      client_reference_id: 'u1',
+      amount_total: 2500,
+      currency: 'usd',
+      metadata: { user_id: 'u1', lookup_key: 'mako_credits_5', kind: 'credit_pack' },
+      line_items: { data: [{ price: { lookup_key: 'mako_credits_5' }, quantity: 1 }] },
+    })
+  })
+
+  it('rejects a request missing the session, learner, key or amount', async () => {
+    vi.stubGlobal('fetch', vi.fn())
+
+    expect((await sendCheckout({ session_id: 'cs_local_1', user_id: 'u1', lookup_key: 'mako_credits_5' })).status).toBe(400)
+    expect((await sendCheckout({ user_id: 'u1', lookup_key: 'mako_credits_5', amount_cents: 2500 })).status).toBe(400)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('surfaces a backend rejection as 502', async () => {
+    vi.stubGlobal('fetch', async () => new Response('{"error":"bad"}', { status: 500 }))
+
+    const response = await sendCheckout({ session_id: 'cs_local_1', user_id: 'u1', lookup_key: 'mako_credits_5', amount_cents: 2500 })
+
+    expect(response.status).toBe(502)
+  })
+})

@@ -29,18 +29,19 @@ sequenceDiagram
     DB-->>BE: Ack
     BE-->>FE: Success
 
-    Note over User, Stripe: 3. Pay for Credits (Stripe Elements)
+    Note over User, Stripe: 3. Pay for Credits (Embedded Checkout)
     User->>FE: Select Credit Package
-    FE->>BE: POST /api/payments/create-intent
-    BE->>Stripe: Create Payment Intent
+    FE->>BE: POST /api/payments/checkout-session (lookup_key)
+    BE->>Stripe: Create Checkout Session (embedded)
     Stripe-->>BE: client_secret
     BE-->>FE: Return client_secret
-    FE->>User: Render Stripe Payment Element
+    FE->>User: Render embedded Checkout form
     User->>FE: Submit Payment
     FE->>Stripe: Confirm Payment (Client-side)
     Stripe-->>FE: Success/Failure
-    Stripe->>BE: Webhook (payment_intent.succeeded)
+    Stripe->>BE: Webhook (checkout.session.completed)
     BE->>DB: Increment User Credits
+    FE->>BE: GET /api/account (poll until balance changes)
     BE-->>User: (UI) Credits Updated
 
     Note over User, Admin: 4. Register as Interviewer (Verification Flow)
@@ -62,5 +63,5 @@ sequenceDiagram
 
 1.  **Account Creation:** Authentication is done via **Better Auth**. Data is stored in **Neon** instance. 
 2.  **Account Management:** Standard Hono REST endpoints protected by Auth middleware. Deletions are  "soft-deletes".
-3.  **Credit Purchase:** Uses **Stripe Elements** (embedded Payment Element) for a seamless in-app checkout experience while maintaining PCI compliance. Fulfillment is handled asynchronously via **Stripe Webhooks** (`payment_intent.succeeded`) to ensure credits are granted even if the client-side confirmation is interrupted.
+3.  **Credit Purchase:** Uses **embedded Stripe Checkout** for a seamless in-app checkout experience while maintaining PCI compliance. Fulfillment is handled asynchronously via **Stripe Webhooks** (`checkout.session.completed` and `checkout.session.async_payment_succeeded`) to ensure credits are granted even if the client-side confirmation is interrupted. `payment_intent.succeeded` remains only as the legacy path for in-flight PaymentIntents.
 4.  **Interviewer Onboarding:** The user selects complete canonical employment records. The backend validates ownership and stores an immutable snapshot before a human admin manually approves or rejects the pending application. Approval sets the account-level interviewer eligibility flag in the same decision transaction. Profile edits do not rewrite submitted evidence, and automated verification/decision email is outside the MVP contract.

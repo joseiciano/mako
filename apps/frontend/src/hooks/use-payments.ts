@@ -1,11 +1,13 @@
 import type {
-  CreatePaymentIntentRequest,
-  CreatePaymentIntentResponse,
+  CheckoutSessionStatusResponse,
+  CreateCheckoutSessionRequest,
+  CreateCheckoutSessionResponse,
   CreditPackageListResponse,
 } from '@mako/shared'
 import {
-  createPaymentIntentRequestSchema,
-  createPaymentIntentResponseSchema,
+  checkoutSessionStatusResponseSchema,
+  createCheckoutSessionRequestSchema,
+  createCheckoutSessionResponseSchema,
   creditPackageListResponseSchema,
 } from '@mako/shared'
 import {
@@ -36,15 +38,35 @@ export function useCreditPackages(): UseQueryResult<
   })
 }
 
-export function useCreatePaymentIntent(): UseMutationResult<
-  CreatePaymentIntentResponse,
+export function checkoutSessionStatusQueryKey(sessionId: string) {
+  return ['payments', 'checkout-session', sessionId] as const
+}
+
+export function useCreateCheckoutSession(): UseMutationResult<
+  CreateCheckoutSessionResponse,
   Error,
-  CreatePaymentIntentRequest
+  CreateCheckoutSessionRequest
 > {
   return useMutation({
-    mutationFn: function createPaymentIntentMutation(payload) {
-      return createPaymentIntent(payload)
+    mutationFn: function createCheckoutSessionMutation(payload) {
+      return createCheckoutSession(payload)
     },
+  })
+}
+
+// The status is read once per return, so a failed read (for example a 404 for
+// another user's session) is surfaced right away instead of retried.
+export function useCheckoutSessionStatus(
+  sessionId: string | undefined,
+): UseQueryResult<CheckoutSessionStatusResponse, Error> {
+  return useQuery({
+    queryKey: checkoutSessionStatusQueryKey(sessionId ?? ''),
+    queryFn: function getCheckoutSessionStatusQuery() {
+      return fetchCheckoutSessionStatus(sessionId ?? '')
+    },
+    enabled: Boolean(sessionId),
+    retry: false,
+    staleTime: 0,
   })
 }
 
@@ -71,14 +93,14 @@ export async function fetchCreditPackages(
   return creditPackageListResponseSchema.parse(payload)
 }
 
-export async function createPaymentIntent(
-  payload: CreatePaymentIntentRequest,
+export async function createCheckoutSession(
+  payload: CreateCheckoutSessionRequest,
   fetchImpl: typeof fetch = fetch,
-): Promise<CreatePaymentIntentResponse> {
-  const parsedPayload = createPaymentIntentRequestSchema.parse(payload)
+): Promise<CreateCheckoutSessionResponse> {
+  const parsedPayload = createCheckoutSessionRequestSchema.parse(payload)
 
   const response = await fetchImpl(
-    createApiUrl('/api/payments/create-intent'),
+    createApiUrl('/api/payments/checkout-session'),
     createApiRequestInit({
       method: 'POST',
       headers: {
@@ -97,5 +119,25 @@ export async function createPaymentIntent(
     )
   }
 
-  return createPaymentIntentResponseSchema.parse(responsePayload)
+  return createCheckoutSessionResponseSchema.parse(responsePayload)
+}
+
+export async function fetchCheckoutSessionStatus(
+  sessionId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<CheckoutSessionStatusResponse> {
+  const response = await fetchImpl(
+    createApiUrl(`/api/payments/checkout-session/${encodeURIComponent(sessionId)}`),
+    createApiRequestInit({ headers: demoSessionHeaders }),
+  )
+
+  const payload = await parseResponse(response)
+
+  if (!response.ok) {
+    throw new Error(
+      readErrorMessage(payload, 'Unable to check your purchase status.'),
+    )
+  }
+
+  return checkoutSessionStatusResponseSchema.parse(payload)
 }

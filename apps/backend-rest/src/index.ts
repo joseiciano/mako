@@ -27,6 +27,7 @@ import {
   type InterviewServiceLogger,
   InterviewerApplicationRepository,
   InterviewerApplicationService,
+  CheckoutService,
   PaymentService,
   PremiumAvailabilityRepository,
   PremiumAvailabilityService,
@@ -48,6 +49,7 @@ import {
   createDemoRealtimeProvider,
   createRealtimeKitProvider,
   createHeaderSessionResolver,
+  createPriceResolver,
   createStripeClient,
   defaultPremiumPolicyConfig,
   getAccountSessionFromAuthContext,
@@ -106,6 +108,8 @@ import {
   type InterviewerApplicationServiceLogger,
   type PaymentServiceLogger,
   type StripeClient,
+  StripeCustomerRepository,
+  StripeCustomerService,
 } from '@mako/shared-backend'
 import type { Context, Next } from 'hono'
 import { Hono } from 'hono'
@@ -133,6 +137,8 @@ export type WorkerBindings = Partial<
   STRIPE_API_BASE_URL?: string
   STRIPE_SECRET_KEY?: string
   STRIPE_WEBHOOK_SECRET?: string
+  // Public frontend origin used to build the Checkout return URL.
+  FRONTEND_ORIGIN?: string
   // Raw media retention window in days (Story 5.15); production default is 30.
   ARTIFACT_RETENTION_DAYS?: string
 }
@@ -530,7 +536,21 @@ export function createApp(): Hono<{ Bindings: WorkerBindings }> {
         new CreditRepository(queryExecutor),
         queryExecutor,
       )
-      return new PaymentService(stripe, creditService, CREDIT_PACKAGES, consolePaymentLogger)
+      return new PaymentService(stripe, creditService, CREDIT_PACKAGES, consolePaymentLogger, {
+        trustEventLineItems: Boolean(context.bindings?.STRIPE_API_BASE_URL?.trim()),
+      })
+    },
+    createCheckoutService: function createCheckoutService(context) {
+      const stripe = getStripeClient(context.bindings)
+      const queryExecutor = createDatabaseQueryExecutor(context.bindings)
+      return new CheckoutService(
+        stripe,
+        new StripeCustomerService(stripe, new StripeCustomerRepository(queryExecutor), consolePaymentLogger),
+        createPriceResolver({ stripe, logger: consolePaymentLogger }),
+        consolePaymentLogger,
+        context.bindings.FRONTEND_ORIGIN,
+        new CreditRepository(queryExecutor),
+      )
     },
     resolveSession: function resolveSession(context) {
       return resolveAppSession(context, demoSessionResolver)
