@@ -8,14 +8,22 @@ import {
 } from './types'
 import { resolveLegacyPackageId } from './catalog'
 import { CheckoutFulfillment } from './checkout-fulfillment'
+import type { InvoiceFulfillment } from './invoice-fulfillment'
+import { isSubscriptionSyncEvent, type SubscriptionSync } from './subscription-sync'
 
 export type PaymentServiceOptions = {
   /** Local only: fulfill from the event's embedded line items instead of retrieving the session. */
-  trustEventLineItems?: boolean
+  trustEventPayload?: boolean
+  /** Keeps stripe_subscriptions in step with Stripe; subscription events are acknowledged without it. */
+  subscriptionSync?: Pick<SubscriptionSync, 'syncFromEvent' | 'syncSubscription'>
+  /** Grants plan credits from paid subscription invoices; invoice events are acknowledged without it. */
+  invoiceFulfillment?: Pick<InvoiceFulfillment, 'fulfill' | 'recordPaymentFailure'>
 }
 
 export class PaymentService {
   private readonly fulfillment: CheckoutFulfillment
+  private readonly subscriptionSync: Pick<SubscriptionSync, 'syncFromEvent' | 'syncSubscription'> | null
+  private readonly invoiceFulfillment: Pick<InvoiceFulfillment, 'fulfill' | 'recordPaymentFailure'> | null
 
   constructor(
     private readonly stripe: Stripe,
@@ -24,7 +32,9 @@ export class PaymentService {
     private readonly logger: PaymentServiceLogger,
     options: PaymentServiceOptions = {},
   ) {
-    this.fulfillment = new CheckoutFulfillment(stripe, creditService, logger, options.trustEventLineItems ?? false)
+    this.fulfillment = new CheckoutFulfillment(stripe, creditService, logger, options.trustEventPayload ?? false)
+    this.subscriptionSync = options.subscriptionSync ?? null
+    this.invoiceFulfillment = options.invoiceFulfillment ?? null
   }
 
   listPackages(): CreditPackage[] {
@@ -68,6 +78,21 @@ export class PaymentService {
       return
     }
 
+    if (event.type === 'invoice.paid') {
+      await this.invoiceFulfillment?.fulfill(event.data.object)
+      return
+    }
+
+    if (event.type === 'invoice.payment_failed') {
+      await this.invoiceFulfillment?.recordPaymentFailure(event.data.object)
+      return
+    }
+
+    if (isSubscriptionSyncEvent(event)) {
+      await this.subscriptionSync?.syncFromEvent(event)
+      return
+    }
+
     // Acknowledge all other recognized event types without action.
   }
 
@@ -75,6 +100,10 @@ export class PaymentService {
     event: Stripe.CheckoutSessionCompletedEvent | Stripe.CheckoutSessionAsyncPaymentSucceededEvent | Stripe.CheckoutSessionAsyncPaymentFailedEvent,
   ): Promise<void> {
     const session = event.data.object
+    if (session.mode === 'subscription') {
+      await this.handleSubscriptionCheckout(event.type, session)
+      return
+    }
     if (session.mode !== 'payment') {
       return
     }
@@ -93,6 +122,23 @@ export class PaymentService {
     }
 
     await this.fulfillment.fulfill(session)
+  }
+
+  /**
+   * Subscription-mode sessions never grant: the first paid invoice does. The
+   * completed event only refreshes stored subscription state so /billing
+   * updates before the subscription events arrive.
+   */
+  private async handleSubscriptionCheckout(eventType: string, session: Stripe.Checkout.Session): Promise<void> {
+    if (eventType !== 'checkout.session.completed') {
+      return
+    }
+    const subscriptionId = typeof session.subscription === 'string' ? session.subscription : session.subscription?.id
+    if (!subscriptionId) {
+      this.logger.info('checkout.session.subscription_missing', { sessionId: session.id })
+      return
+    }
+    await this.subscriptionSync?.syncSubscription(subscriptionId)
   }
 
   private async handlePaymentIntentSucceeded(event: Stripe.Event): Promise<void> {

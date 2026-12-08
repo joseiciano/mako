@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import React from 'react'
+import { ApiError } from '#/lib/http-transport'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { BillingCheckout } from './billing-checkout-smart'
 
@@ -59,14 +60,21 @@ vi.mock('@stripe/react-stripe-js/checkout', function mockCheckout() {
 vi.mock('#/lib/stripe', function mockStripeLib() {
   return { getStripeLoader: mocks.getStripeLoader }
 })
-vi.mock('#/hooks/use-payments', function mockPayments() {
-  return { useCreateCheckoutSession: () => ({ mutate: mocks.mutate }) }
+vi.mock('#/hooks/use-payments', async function mockPayments(importOriginal) {
+  const actual = await importOriginal<typeof import('#/hooks/use-payments')>()
+  return {
+    isSubscriptionExistsError: actual.isSubscriptionExistsError,
+    subscriptionQueryKey: actual.subscriptionQueryKey,
+    useCreateCheckoutSession: () => ({ mutate: mocks.mutate }),
+  }
 })
 vi.mock('#/hooks/use-fulfillment-polling', function mockPolling() {
   return { useFulfillmentPolling: mocks.polling }
 })
 
-function renderCheckout(overrides: { onCancel?: () => void } = {}) {
+function renderCheckout(
+  overrides: Partial<React.ComponentProps<typeof BillingCheckout>> = {},
+) {
   const queryClient = new QueryClient()
   const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
   const onCancel = overrides.onCancel ?? vi.fn()
@@ -74,9 +82,11 @@ function renderCheckout(overrides: { onCancel?: () => void } = {}) {
     <React.StrictMode>
       <QueryClientProvider client={queryClient}>
         <BillingCheckout
+          kind="pack"
           lookupKey="credits_10"
           packageName="10 Credits"
           packageAmountLabel="$45.00"
+          {...overrides}
           onCancel={onCancel}
         />
       </QueryClientProvider>
@@ -319,5 +329,105 @@ describe('BillingCheckout status machine', function billingCheckoutSuite() {
     expect(keys).toContain(JSON.stringify(['account']))
     expect(keys).toContain(JSON.stringify(['account', 'transactions']))
     expect(onCancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('creates the session with the plan lookup key for a plan checkout', function run() {
+    renderCheckout({
+      kind: 'plan',
+      lookupKey: 'mako_plan_practice_monthly',
+      packageName: 'Practice',
+      packageAmountLabel: '$15.00 per month',
+    })
+    expect(mocks.mutate).toHaveBeenCalledTimes(1)
+    expect(mocks.mutate.mock.calls[0][0]).toEqual({ lookup_key: 'mako_plan_practice_monthly' })
+    expect(screen.getByText('Practice')).toBeInTheDocument()
+  })
+
+  it('reports a subscription_exists 409 to the parent instead of showing a failure', function run() {
+    const onSubscriptionExists = vi.fn()
+    renderCheckout({ kind: 'plan', lookupKey: 'mako_plan_practice_monthly', onSubscriptionExists })
+    const callbacks = mocks.mutate.mock.calls.at(-1)?.[1] as MutateCallbacks
+    act(function fail() {
+      callbacks.onError(new ApiError('subscription_exists', 409))
+    })
+    expect(onSubscriptionExists).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('still shows other session errors as a failure', function run() {
+    const onSubscriptionExists = vi.fn()
+    renderCheckout({ kind: 'plan', lookupKey: 'mako_plan_practice_monthly', onSubscriptionExists })
+    const callbacks = mocks.mutate.mock.calls.at(-1)?.[1] as MutateCallbacks
+    act(function fail() {
+      callbacks.onError(new ApiError('Unable to start your purchase.', 500))
+    })
+    expect(onSubscriptionExists).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert')).toHaveTextContent('Unable to start your purchase.')
+  })
+
+  describe('for a plan', function planSuite() {
+    const planOverrides = {
+      kind: 'plan' as const,
+      lookupKey: 'mako_plan_practice_monthly',
+      packageName: 'Practice',
+      packageAmountLabel: '$15.00 per month',
+    }
+
+    async function confirmPlan() {
+      mocks.confirm.mockResolvedValue({ type: 'success', session: {} })
+      const rendered = renderCheckout(planOverrides)
+      await reachReady()
+      await act(async function submit() {
+        await mocks.formProps.current.onConfirm?.({})
+      })
+      return rendered
+    }
+
+    it('watches the subscription after confirm, not for a pack', async function run() {
+      await confirmPlan()
+      expect(mocks.polling).toHaveBeenLastCalledWith(
+        expect.objectContaining({ enabled: true, watchSubscription: true }),
+      )
+    })
+
+    it('does not watch the subscription for a pack', async function run() {
+      mocks.confirm.mockResolvedValue({ type: 'success', session: {} })
+      renderCheckout()
+      await reachReady()
+      await act(async function submit() {
+        await mocks.formProps.current.onConfirm?.({})
+      })
+      expect(mocks.polling).toHaveBeenLastCalledWith(
+        expect.objectContaining({ enabled: true, watchSubscription: false }),
+      )
+    })
+
+    it('shows Subscribed with credits_per_period when polling finds the live plan', async function run() {
+      mocks.polling.mockReturnValue({
+        phase: 'updated',
+        credits: 29,
+        subscription: { credits_per_period: 4 },
+      })
+      await confirmPlan()
+      expect(screen.getByRole('status')).toHaveTextContent('Subscribed. 4 credits added.')
+    })
+
+    it('shows the set-up message when polling times out', async function run() {
+      mocks.polling.mockReturnValue({ phase: 'timed-out' })
+      await confirmPlan()
+      expect(screen.getByRole('status')).toHaveTextContent(
+        'Your plan is being set up. Refresh in a minute.',
+      )
+    })
+
+    it('Check again refreshes the subscription along with the balance', async function run() {
+      mocks.polling.mockReturnValue({ phase: 'timed-out' })
+      const { invalidate } = await confirmPlan()
+      invalidate.mockClear()
+      fireEvent.click(screen.getByRole('button', { name: /check again/i }))
+      const keys = invalidate.mock.calls.map((call) => JSON.stringify(call[0]?.queryKey))
+      expect(keys).toContain(JSON.stringify(['payments', 'subscription']))
+      expect(keys).toContain(JSON.stringify(['account']))
+    })
   })
 })

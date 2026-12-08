@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useEffect } from 'react'
 import { useAccount } from '#/hooks/use-account'
 import { useFulfillmentPolling } from '#/hooks/use-fulfillment-polling'
-import { useCheckoutSessionStatus } from '#/hooks/use-payments'
+import { useCheckoutSessionStatus, useSubscription } from '#/hooks/use-payments'
 import { refreshBillingQueries } from '#/lib/refresh-billing-queries'
 import { BillingCheckoutDumb, type FulfillmentView } from './billing-checkout-dumb'
 import type { CheckoutStatus } from './billing-checkout-state'
@@ -29,20 +29,25 @@ export function BillingCheckoutReturn(props: BillingCheckoutReturnProps) {
   const sessionQuery = useCheckoutSessionStatus(props.sessionId)
   const account = useAccount()
 
+  const subscription = useSubscription()
+  const kind = sessionQuery.data?.mode === 'subscription' ? 'plan' : 'pack'
+  const includeSubscription = kind === 'plan'
+
   const status = deriveReturnStatus(sessionQuery)
   const settlement = sessionQuery.data ? deriveSettlement(sessionQuery.data) : undefined
   const polling = useFulfillmentPolling({
     enabled: status === 'pending-fulfillment' && settlement === 'awaiting-credits',
+    watchSubscription: includeSubscription,
   })
 
   // The grant already happened, so only the page's balance and history may be stale.
   useEffect(
     function refreshWhenAlreadyFulfilled() {
       if (settlement === 'fulfilled') {
-        void refreshBillingQueries(queryClient)
+        void refreshBillingQueries(queryClient, { includeSubscription })
       }
     },
-    [settlement, queryClient],
+    [settlement, includeSubscription, queryClient],
   )
 
   const fulfillment: FulfillmentView | undefined =
@@ -59,7 +64,7 @@ export function BillingCheckoutReturn(props: BillingCheckoutReturnProps) {
       cancelLabel="Dismiss"
       onCancel={function handleDismiss() {
         if (status === 'pending-fulfillment') {
-          void refreshBillingQueries(queryClient)
+          void refreshBillingQueries(queryClient, { includeSubscription })
         }
         props.onDismiss()
       }}
@@ -71,10 +76,16 @@ export function BillingCheckoutReturn(props: BillingCheckoutReturnProps) {
         props.onDismiss()
       }}
       onRefreshBalance={function handleRefresh() {
-        void refreshBillingQueries(queryClient)
+        void refreshBillingQueries(queryClient, { includeSubscription })
       }}
       fulfillment={fulfillment}
       credits={settlement === 'fulfilled' ? account.data?.credits : polling.credits}
+      kind={kind}
+      subscribedCredits={
+        settlement === 'fulfilled'
+          ? subscription.data?.subscription?.credits_per_period
+          : polling.subscription?.credits_per_period
+      }
     />
   )
 }

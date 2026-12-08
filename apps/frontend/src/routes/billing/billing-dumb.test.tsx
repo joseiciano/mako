@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import type { CreditTransaction } from '@mako/shared'
 import { describe, expect, it, vi } from 'vitest'
 import { BillingDumb } from './billing-dumb'
@@ -468,3 +468,78 @@ function packagesFixture() {
     },
   ]
 }
+
+describe('billing-dumb subscription section', function billingDumbSubscriptionSuite() {
+  const subscription = {
+    lookup_key: 'mako_plan_practice_monthly',
+    display_name: 'Practice',
+    status: 'active' as const,
+    current_period_end: '2026-12-15T00:00:00.000Z',
+    cancel_at_period_end: false,
+    scheduled_lookup_key: null,
+    credits_per_period: 4,
+  }
+
+  it('renders the current-plan card and no plan slot for a subscriber', function run() {
+    render(
+      <BillingDumb
+        state="populated"
+        account={accountFixture()}
+        subscription={subscription}
+        onManageSubscription={vi.fn()}
+        renderPlans={function renderPlans() {
+          return <p>Plan cards slot</p>
+        }}
+      />,
+    )
+
+    expect(screen.getByRole('region', { name: 'Current plan' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Manage subscription' })).toBeInTheDocument()
+    expect(screen.queryByText('Plan cards slot')).not.toBeInTheDocument()
+  })
+
+  it('renders no card for a non-subscriber and shows the plans slot', function run() {
+    render(
+      <BillingDumb
+        state="populated"
+        account={accountFixture()}
+        subscription={null}
+        renderPlans={function renderPlans() {
+          return <p>Plan cards slot</p>
+        }}
+      />,
+    )
+
+    expect(screen.queryByRole('region', { name: 'Current plan' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Manage subscription' })).not.toBeInTheDocument()
+    expect(screen.getByText('Plan cards slot')).toBeInTheDocument()
+  })
+
+  it('renders nothing extra when the subscription is not provided', function run() {
+    render(<BillingDumb state="populated" account={accountFixture()} />)
+
+    expect(screen.queryByRole('region', { name: 'Current plan' })).not.toBeInTheDocument()
+  })
+
+  it('shows a loading status while the subscription loads', function run() {
+    render(<BillingDumb state="populated" account={accountFixture()} subscriptionLoading />)
+
+    expect(screen.getByRole('status', { name: 'Loading your plan' })).toBeInTheDocument()
+  })
+
+  it('shows the subscription error with a retry that works', function run() {
+    const onRetry = vi.fn()
+    render(
+      <BillingDumb
+        state="populated"
+        account={accountFixture()}
+        subscriptionError="Unable to load your subscription."
+        onRetrySubscription={onRetry}
+      />,
+    )
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Unable to load your subscription.')
+    fireEvent.click(screen.getByRole('button', { name: 'Retry plan' }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
+  })
+})

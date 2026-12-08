@@ -2,20 +2,29 @@ import {
   checkoutSessionStatusResponseSchema,
   createCheckoutSessionRequestSchema,
   createCheckoutSessionResponseSchema,
+  createPortalSessionResponseSchema,
   creditPackageListResponseSchema,
+  subscriptionPlanListResponseSchema,
+  subscriptionStateResponseSchema,
 } from '@mako/shared'
 import type { Context, Hono } from 'hono'
 import { ZodError } from 'zod'
+import { listSubscriptionPlans } from './catalog'
 import type { CheckoutService } from './checkout-service'
 import type { PaymentService } from './payment-service'
+import type { PortalService } from './portal-service'
+import type { SubscriptionService } from './subscription-service'
 import {
   CatalogPriceMissingError,
   CheckoutConfigurationError,
   CheckoutSessionNotFoundError,
+  NoStripeCustomerError,
   PaymentPackageNotFoundError,
   PaymentUnauthorizedError,
   PaymentValidationError,
   PaymentWebhookSignatureError,
+  PortalConfigurationMissingError,
+  SubscriptionExistsError,
   type AccountSession,
 } from './types'
 
@@ -24,6 +33,8 @@ type ControllerBindings = Record<string, unknown>
 export type PaymentControllerOptions<Bindings extends ControllerBindings> = {
   createService: (context: { bindings: Bindings }) => PaymentService
   createCheckoutService: (context: { bindings: Bindings }) => CheckoutService
+  createSubscriptionService: (context: { bindings: Bindings }) => SubscriptionService
+  createPortalService: (context: { bindings: Bindings }) => PortalService
   resolveSession: (
     context: Context<{ Bindings: Bindings }>,
   ) => Promise<AccountSession | null> | AccountSession | null
@@ -43,6 +54,28 @@ export function registerPaymentController<Bindings extends ControllerBindings>(
     try {
       const packages = paymentService.listPackages()
       return c.json(creditPackageListResponseSchema.parse({ packages }), 200)
+    } catch (error) {
+      return toPaymentErrorResponse(c, error)
+    }
+  })
+
+  app.get('/api/payments/plans', async function getPlansHandler(c) {
+    const session = await options.resolveSession(c)
+    if (!session) {
+      return c.json({ error: 'Authentication is required.' }, 401)
+    }
+    return c.json(subscriptionPlanListResponseSchema.parse({ plans: listSubscriptionPlans() }), 200)
+  })
+
+  app.get('/api/payments/subscription', async function getSubscriptionHandler(c) {
+    const session = await options.resolveSession(c)
+    if (!session) {
+      return c.json({ error: 'Authentication is required.' }, 401)
+    }
+    try {
+      const subscriptionService = options.createSubscriptionService({ bindings: c.env })
+      const subscription = await subscriptionService.getSubscription(session.userId)
+      return c.json(subscriptionStateResponseSchema.parse({ subscription }), 200)
     } catch (error) {
       return toPaymentErrorResponse(c, error)
     }
@@ -76,6 +109,20 @@ export function registerPaymentController<Bindings extends ControllerBindings>(
       const checkoutService = options.createCheckoutService({ bindings: c.env })
       const result = await checkoutService.getCheckoutSessionStatus(session.userId, c.req.param('id'))
       return c.json(checkoutSessionStatusResponseSchema.parse(result), 200)
+    } catch (error) {
+      return toPaymentErrorResponse(c, error)
+    }
+  })
+
+  app.post('/api/payments/portal-session', async function createPortalSessionHandler(c) {
+    const session = await options.resolveSession(c)
+    if (!session) {
+      return c.json({ error: 'Authentication is required.' }, 401)
+    }
+    try {
+      const portalService = options.createPortalService({ bindings: c.env })
+      const result = await portalService.createPortalSession(session.userId)
+      return c.json(createPortalSessionResponseSchema.parse(result), 200)
     } catch (error) {
       return toPaymentErrorResponse(c, error)
     }
@@ -125,10 +172,20 @@ function toPaymentErrorResponse(context: Context, error: unknown) {
   if (error instanceof PaymentWebhookSignatureError) {
     return context.json({ error: error.message }, 400)
   }
+  if (error instanceof SubscriptionExistsError) {
+    return context.json({ error: 'subscription_exists' }, 409)
+  }
+  if (error instanceof NoStripeCustomerError) {
+    return context.json({ error: 'no_customer' }, 409)
+  }
   if (error instanceof CheckoutSessionNotFoundError) {
     return context.json({ error: error.message }, 404)
   }
-  if (error instanceof CatalogPriceMissingError || error instanceof CheckoutConfigurationError) {
+  if (
+    error instanceof CatalogPriceMissingError ||
+    error instanceof CheckoutConfigurationError ||
+    error instanceof PortalConfigurationMissingError
+  ) {
     return context.json({ error: error.message }, 500)
   }
   return context.json({ error: 'Unexpected payment error.' }, 500)

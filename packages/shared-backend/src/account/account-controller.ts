@@ -8,6 +8,7 @@ import { AccountService } from './account-service'
 import {
   AccountForbiddenError,
   AccountNotFoundError,
+  AccountSubscriptionCancelError,
   AccountUnauthorizedError,
   AccountValidationError,
   deleteAccountResponseSchema,
@@ -190,6 +191,10 @@ function toErrorResponse(context: Context, error: unknown) {
 
   if (error instanceof AccountValidationError) {
     return context.json({ error: error.message }, 400)
+  }
+
+  if (error instanceof AccountSubscriptionCancelError) {
+    return context.json({ error: error.message }, 502)
   }
 
   return context.json({ error: 'Unexpected account error.' }, 500)

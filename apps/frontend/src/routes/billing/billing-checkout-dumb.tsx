@@ -21,6 +21,10 @@ export type BillingCheckoutDumbProps = {
   cancelLabel?: string
   /** Balance once fulfillment landed. */
   credits?: number
+  /** Plan purchases use the subscribed wording instead of the credit-pack wording. */
+  kind?: 'pack' | 'plan'
+  /** Credits the new plan added (its credits per month); plans only. */
+  subscribedCredits?: number
 }
 
 /** Polling phases, plus a delayed payment method that has not settled yet. */
@@ -252,6 +256,10 @@ function renderFulfillment(
 ) {
   const phase = props.fulfillment ?? 'polling'
 
+  if (props.kind === 'plan') {
+    return renderPlanFulfillment(props, phase, statusRegionRef)
+  }
+
   return (
     <div
       className="mt-4 rounded-md border border-amber-700/60 bg-amber-950/30 px-3 py-3"
@@ -279,6 +287,44 @@ function renderFulfillment(
           type="button"
         >
           Check balance now
+        </button>
+      )}
+    </div>
+  )
+}
+
+function renderPlanFulfillment(
+  props: BillingCheckoutDumbProps,
+  phase: FulfillmentView,
+  statusRegionRef: React.RefObject<HTMLDivElement | null>,
+) {
+  return (
+    <div
+      className="mt-4 rounded-md border border-amber-700/60 bg-amber-950/30 px-3 py-3"
+      data-testid="checkout-status-region"
+      ref={statusRegionRef}
+      tabIndex={-1}
+    >
+      <p aria-live="polite" className="text-pretty text-sm text-amber-200" role="status">
+        {phase === 'polling' && 'Payment received. Setting up your plan...'}
+        {phase === 'processing' &&
+          'Your payment is processing. Your plan starts once it settles.'}
+        {phase === 'updated' && props.subscribedCredits === undefined && 'Subscribed. Credits added.'}
+        {phase === 'updated' && props.subscribedCredits !== undefined && (
+          <>
+            Subscribed. <span className="tabular-nums">{props.subscribedCredits}</span> credits
+            added.
+          </>
+        )}
+        {phase === 'timed-out' && 'Your plan is being set up. Refresh in a minute.'}
+      </p>
+      {(phase === 'timed-out' || phase === 'processing') && (
+        <button
+          className="mt-3 inline-flex rounded-md border border-amber-400 px-3 py-1.5 text-sm font-medium text-amber-200 transition hover:bg-amber-500/20"
+          onClick={props.onRefreshBalance}
+          type="button"
+        >
+          Check again
         </button>
       )}
     </div>

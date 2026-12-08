@@ -6,7 +6,7 @@ import {
 import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { useFulfillmentPolling } from '#/hooks/use-fulfillment-polling'
-import { useCreateCheckoutSession } from '#/hooks/use-payments'
+import { isSubscriptionExistsError, useCreateCheckoutSession } from '#/hooks/use-payments'
 import { refreshBillingQueries } from '#/lib/refresh-billing-queries'
 import { getStripeLoader } from '#/lib/stripe'
 import { stripeAppearance } from '#/lib/stripe-appearance'
@@ -18,11 +18,15 @@ import {
 } from './billing-checkout-state'
 
 export type BillingCheckoutProps = {
-  /** Catalog lookup key of the selected pack. */
+  /** A one-time pack or a monthly plan. */
+  kind: 'pack' | 'plan'
+  /** Catalog lookup key of the selected pack or plan. */
   lookupKey: string
   packageName: string
   packageAmountLabel: string
   onCancel: () => void
+  /** A plan checkout was refused because the learner already has a plan. */
+  onSubscriptionExists?: () => void
 }
 
 const CONFIRM_FAILURE_MESSAGE =
@@ -52,6 +56,10 @@ export function BillingCheckout(props: BillingCheckoutProps) {
           setClientSecret(result.client_secret)
         },
         onError: function handleSessionError(error) {
+          if (isSubscriptionExistsError(error)) {
+            props.onSubscriptionExists?.()
+            return
+          }
           dispatch({ type: 'failed', message: error.message, retry: 'new-session' })
         },
       },
@@ -69,7 +77,9 @@ export function BillingCheckout(props: BillingCheckoutProps) {
 
   const polling = useFulfillmentPolling({
     enabled: state.status === 'pending-fulfillment',
+    watchSubscription: props.kind === 'plan',
   })
+  const includeSubscription = props.kind === 'plan'
 
   const providerOptions = useMemo(
     function buildProviderOptions() {
@@ -98,7 +108,7 @@ export function BillingCheckout(props: BillingCheckoutProps) {
 
   function handleCancelOrDone() {
     if (state.status === 'pending-fulfillment') {
-      void refreshBillingQueries(queryClient)
+      void refreshBillingQueries(queryClient, { includeSubscription })
     }
     props.onCancel()
   }
@@ -112,10 +122,12 @@ export function BillingCheckout(props: BillingCheckoutProps) {
       onCancel={handleCancelOrDone}
       onRetry={handleRetry}
       onRefreshBalance={function handleRefresh() {
-        void refreshBillingQueries(queryClient)
+        void refreshBillingQueries(queryClient, { includeSubscription })
       }}
       fulfillment={polling.phase}
       credits={polling.credits}
+      kind={props.kind}
+      subscribedCredits={polling.subscription?.credits_per_period}
       renderForm={
         providerOptions
           ? function renderForm() {

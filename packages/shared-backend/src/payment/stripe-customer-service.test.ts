@@ -27,7 +27,7 @@ function createFakeRepository(initial: StripeCustomerUser | null) {
 function createSetup(initial: StripeCustomerUser | null, createImpl?: () => Promise<{ id: string }>) {
   const create = vi.fn(createImpl ?? (async () => ({ id: 'cus_new' })))
   const stripe = { customers: { create } } as unknown as Stripe
-  const logger = { info: vi.fn(), error: vi.fn() }
+  const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
   const fake = createFakeRepository(initial)
   const service = new StripeCustomerService(stripe, fake.repository, logger)
   return { service, create, logger, ...fake }

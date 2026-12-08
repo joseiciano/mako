@@ -27,25 +27,34 @@ describe('checkout session schemas', function checkoutSessionSchemasSuite() {
         status: 'complete',
         payment_status: 'paid',
         fulfilled: true,
+        mode: 'subscription',
         client_secret: 'x',
       }),
-    ).toEqual({ status: 'complete', payment_status: 'paid', fulfilled: true })
+    ).toEqual({ status: 'complete', payment_status: 'paid', fulfilled: true, mode: 'subscription' })
     expect(
-      checkoutSessionStatusResponseSchema.safeParse({ status: 'weird', payment_status: 'paid', fulfilled: false }).success,
+      checkoutSessionStatusResponseSchema.safeParse({ status: 'weird', payment_status: 'paid', fulfilled: false, mode: 'payment' }).success,
     ).toBe(false)
     expect(
-      checkoutSessionStatusResponseSchema.safeParse({ status: 'open', payment_status: 'refunded', fulfilled: false })
+      checkoutSessionStatusResponseSchema.safeParse({ status: 'open', payment_status: 'refunded', fulfilled: false, mode: 'payment' })
         .success,
     ).toBe(false)
   })
 
   it('requires a boolean fulfilled flag in the status response', function testFulfilled() {
-    expect(checkoutSessionStatusResponseSchema.safeParse({ status: 'complete', payment_status: 'paid' }).success).toBe(
+    expect(checkoutSessionStatusResponseSchema.safeParse({ status: 'complete', payment_status: 'paid', mode: 'payment' }).success).toBe(
       false,
     )
     expect(
-      checkoutSessionStatusResponseSchema.safeParse({ status: 'complete', payment_status: 'paid', fulfilled: 'yes' })
+      checkoutSessionStatusResponseSchema.safeParse({ status: 'complete', payment_status: 'paid', fulfilled: 'yes', mode: 'payment' })
         .success,
     ).toBe(false)
+  })
+
+  it('requires mode to be payment or subscription', function testMode() {
+    const base = { status: 'complete', payment_status: 'paid', fulfilled: false }
+    expect(checkoutSessionStatusResponseSchema.safeParse(base).success).toBe(false)
+    expect(checkoutSessionStatusResponseSchema.safeParse({ ...base, mode: 'setup' }).success).toBe(false)
+    expect(checkoutSessionStatusResponseSchema.safeParse({ ...base, mode: 'payment' }).success).toBe(true)
+    expect(checkoutSessionStatusResponseSchema.safeParse({ ...base, mode: 'subscription' }).success).toBe(true)
   })
 })

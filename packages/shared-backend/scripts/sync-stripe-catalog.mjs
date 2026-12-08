@@ -1,14 +1,20 @@
 // Idempotent sync of the credit catalog (src/payment/catalog.ts) to Stripe.
 // One Product per item (id = lookup_key, with its tax code) and one active
-// Price per item carrying the lookup key. A changed amount creates a new Price
+// Price per item carrying the lookup key (recurring monthly for subscription plans). A changed amount creates a new Price
 // and transfers the lookup key to it; nothing is ever deleted or archived.
 //
-// Usage: STRIPE_SECRET_KEY=sk_test_... node packages/shared-backend/scripts/sync-stripe-catalog.mjs [--live]
+// Also creates or updates the one Mako-managed Customer Portal configuration
+// (see sync-portal-configuration.mjs); FRONTEND_ORIGIN is required for it.
+//
+// Usage: STRIPE_SECRET_KEY=sk_test_... FRONTEND_ORIGIN=http://localhost:3000 node packages/shared-backend/scripts/sync-stripe-catalog.mjs [--live]
 // Live keys (sk_live_/rk_live_) are refused unless --live is passed.
 // Needs Node >= 22.18 (imports the catalog from TypeScript by type stripping).
 
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
+import { assertFrontendOrigin, syncPortalConfiguration } from './sync-portal-configuration.mjs'
+
+export { assertFrontendOrigin }
 
 export function assertSafeKey(secretKey, { allowLive }) {
   const key = secretKey?.trim()
@@ -70,11 +76,28 @@ async function syncProduct(stripe, item) {
   return []
 }
 
+function isPlan(item) {
+  return item.kind === 'subscription_plan'
+}
+
+function priceMatches(price, item) {
+  if (price.unit_amount !== item.amount_cents || price.currency !== item.currency) {
+    return false
+  }
+  return !isPlan(item) || price.recurring?.interval === item.interval
+}
+
+function priceCreditMetadata(item) {
+  return isPlan(item)
+    ? { credits_per_period: String(item.credits_per_period) }
+    : { credits_granted: String(item.credits_granted) }
+}
+
 async function syncPrice(stripe, item) {
   const { data } = await stripe.prices.list({ lookup_keys: [item.lookup_key], active: true, limit: 1 })
   const existing = data[0]
 
-  if (existing && existing.unit_amount === item.amount_cents && existing.currency === item.currency) {
+  if (existing && priceMatches(existing, item)) {
     return []
   }
 
@@ -85,9 +108,10 @@ async function syncPrice(stripe, item) {
       unit_amount: item.amount_cents,
       lookup_key: item.lookup_key,
       transfer_lookup_key: Boolean(existing),
-      metadata: { credits_granted: String(item.credits_granted) },
+      ...(isPlan(item) ? { recurring: { interval: item.interval } } : {}),
+      metadata: priceCreditMetadata(item),
     },
-    { idempotencyKey: `catalog-price-${item.lookup_key}-${item.amount_cents}-${item.currency}-after-${existing?.id ?? 'none'}` },
+    { idempotencyKey: `catalog-price-${item.lookup_key}-${item.amount_cents}-${item.currency}${isPlan(item) ? `-${item.interval}` : ''}-after-${existing?.id ?? 'none'}` },
   )
 
   if (existing) {
@@ -96,25 +120,31 @@ async function syncPrice(stripe, item) {
   return [`created price ${price.id} for ${item.lookup_key} (${item.amount_cents} ${item.currency})`]
 }
 
-export async function syncCatalog({ stripe, catalog }) {
+export async function syncCatalog({ stripe, catalog, frontendOrigin }) {
+  const plans = catalog.filter(isPlan)
+  const origin = plans.length > 0 ? assertFrontendOrigin(frontendOrigin) : undefined
   await assertTaxCodesExist(stripe, catalog)
   const changes = []
   for (const item of catalog) {
     changes.push(...await syncProduct(stripe, item))
     changes.push(...await syncPrice(stripe, item))
   }
+  if (origin) {
+    changes.push(...await syncPortalConfiguration({ stripe, plans, frontendOrigin: origin }))
+  }
   return changes
 }
 
 async function main() {
   const mode = assertSafeKey(process.env.STRIPE_SECRET_KEY, { allowLive: process.argv.includes('--live') })
+  const frontendOrigin = assertFrontendOrigin(process.env.FRONTEND_ORIGIN)
   console.log(`Stripe mode: ${mode}`)
 
   const { default: Stripe } = await import('stripe')
   const { CATALOG } = await import('../src/payment/catalog.ts')
   const stripe = new Stripe(process.env.STRIPE_SECRET_KEY.trim())
 
-  const changes = await syncCatalog({ stripe, catalog: CATALOG })
+  const changes = await syncCatalog({ stripe, catalog: CATALOG, frontendOrigin })
   if (changes.length === 0) {
     console.log('No changes.')
     return

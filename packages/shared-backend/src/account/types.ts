@@ -43,6 +43,25 @@ export class AccountForbiddenError extends Error {
   }
 }
 
+export class AccountSubscriptionCancelError extends Error {
+  constructor(
+    message = 'We could not cancel your subscription, so your account was not deleted. Please try again in a few minutes.',
+  ) {
+    super(message)
+    this.name = 'AccountSubscriptionCancelError'
+  }
+}
+
+/**
+ * Port the account service uses to stop paid subscriptions before a delete.
+ * `cancelSubscription` must resolve when the subscription is already canceled
+ * or gone, and reject on any other failure.
+ */
+export type AccountSubscriptionCanceller = {
+  listLiveSubscriptionIds(userId: string): Promise<readonly string[]>
+  cancelSubscription(subscriptionId: string): Promise<void>
+}
+
 export type AccountServiceLogger = {
   info(event: string, context: Record<string, unknown>): void
   error(event: string, context: Record<string, unknown>): void

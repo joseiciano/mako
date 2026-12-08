@@ -4,6 +4,7 @@ import { handleRecordingDownload } from './routes/recording-download.ts'
 import { handleRealtimeRecordings } from './routes/realtime-recordings.ts'
 import { handleRealtimeRooms } from './routes/realtime-rooms.ts'
 import { handleRealtimeWebhooks } from './routes/realtime-webhooks.ts'
+import { handleStripeInvoicePaid, handleStripeSubscriptionUpdated } from './routes/stripe-subscription-events.ts'
 import { handleStripeCheckoutCompleted, handleStripeWebhook } from './routes/stripe-webhook.ts'
 
 const AI_PREFIX = /^\/client\/v4\/accounts\/[^/]+(?=\/ai\/)/
@@ -18,6 +19,8 @@ export const handleRequest: FakeHandler = async (request) => {
     return (
       (await handleStripeWebhook(request, pathname)) ??
       (await handleStripeCheckoutCompleted(request, pathname)) ??
+      (await handleStripeInvoicePaid(request, pathname)) ??
+      (await handleStripeSubscriptionUpdated(request, pathname)) ??
       notFound()
     )
   }

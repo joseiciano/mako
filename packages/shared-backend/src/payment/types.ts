@@ -16,6 +16,13 @@ export class PaymentPackageNotFoundError extends Error {
   }
 }
 
+export class SubscriptionExistsError extends Error {
+  constructor(message = 'The user already has a live subscription.') {
+    super(message)
+    this.name = 'SubscriptionExistsError'
+  }
+}
+
 export class CatalogPriceMissingError extends Error {
   constructor(readonly lookupKey: string) {
     super(`No active Stripe price exists for catalog lookup key "${lookupKey}". Run the catalog sync script.`)
@@ -44,6 +51,20 @@ export class CheckoutConfigurationError extends Error {
   }
 }
 
+export class NoStripeCustomerError extends Error {
+  constructor(message = 'The user has no Stripe customer yet.') {
+    super(message)
+    this.name = 'NoStripeCustomerError'
+  }
+}
+
+export class PortalConfigurationMissingError extends Error {
+  constructor(message = 'No Mako-managed Stripe portal configuration exists. Run the portal sync script.') {
+    super(message)
+    this.name = 'PortalConfigurationMissingError'
+  }
+}
+
 export class PaymentValidationError extends Error {
   constructor(message: string) {
     super(message)
@@ -60,5 +81,6 @@ export class PaymentWebhookSignatureError extends Error {
 
 export type PaymentServiceLogger = {
   info(event: string, context?: Record<string, unknown>): void
+  warn(event: string, context?: Record<string, unknown>): void
   error(event: string, context?: Record<string, unknown>): void
 }

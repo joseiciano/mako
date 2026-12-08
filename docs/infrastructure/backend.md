@@ -98,21 +98,31 @@ Application logs must never contain recipient addresses, verification URLs, toke
 
 **Local development**: add both values to `apps/backend-rest/.dev.vars`.
 
-**API base URL**: `STRIPE_API_BASE_URL` is an optional plain-text variable read by `backend-rest`. When set to an http(s) URL (for example `http://stripe-mock:12111`), the Stripe client uses that host, port and protocol instead of `api.stripe.com`; unset or blank keeps the SDK defaults and any other value throws `STRIPE_API_BASE_URL must be an http or https URL.`. It exists for the local Docker stack with fakes on; never set it on a deployed worker.
+**API base URL**: `STRIPE_API_BASE_URL` is an optional plain-text variable read by `backend-rest`. When set to an http(s) URL (for example `http://stripe-mock:12111`), the Stripe client uses that host, port and protocol instead of `api.stripe.com`; unset or blank keeps the SDK defaults and any other value throws `STRIPE_API_BASE_URL must be an http or https URL.`. It exists for the local Docker stack with fakes on; never set it on a deployed worker. A non-blank value also turns on the local trust seam (`trustEventPayload`): the webhook handlers then use the event's own Checkout line items, invoice (embedded price and subscription metadata) and subscription instead of retrieving them from Stripe, so the fakes events work without a real Stripe account. Production leaves the variable unset and always retrieves from Stripe.
 
 **Staging optionality**: staging may omit both Stripe secrets until payment testing begins. The Worker still deploys and unrelated routes remain available; payment-client calls use a disabled fallback key, and the webhook endpoint returns `500 Webhook secret is not configured.` Production CI requires both values.
 
 **Frontend origin**: `FRONTEND_ORIGIN` (non-secret GitHub variable, rendered into the backend `wrangler.jsonc` vars) sets the origin used in the Checkout `return_url`. Production CI requires it and accepts only an `https` origin; staging may omit it like the Stripe secrets (the committed value stays) and may use `http`. Checkout returns `500` when the value is unset.
 
-**Catalog sync**: the credit packs live in Stripe as products and prices, found by lookup key (`mako_credits_5`, `mako_credits_10`, `mako_credits_20`). Run the sync once per Stripe account. It is safe to run again.
+**Catalog sync**: the credit packs and subscription plans live in Stripe as products and prices, found by lookup key (`mako_credits_5`, `mako_credits_10`, `mako_credits_20`, `mako_plan_practice_monthly`, `mako_plan_intensive_monthly`). Run the sync once per Stripe account. It is safe to run again. `FRONTEND_ORIGIN` is required: the script refuses to run without it, because it sets the portal return URL to `<FRONTEND_ORIGIN>/billing`.
 
 ```bash
 # Test mode
-STRIPE_SECRET_KEY=sk_test_... node packages/shared-backend/scripts/sync-stripe-catalog.mjs
+STRIPE_SECRET_KEY=sk_test_... FRONTEND_ORIGIN=http://localhost:3000 node packages/shared-backend/scripts/sync-stripe-catalog.mjs
 
 # Live mode
-STRIPE_SECRET_KEY=sk_live_... node packages/shared-backend/scripts/sync-stripe-catalog.mjs --live
+STRIPE_SECRET_KEY=sk_live_... FRONTEND_ORIGIN=https://<frontend origin> node packages/shared-backend/scripts/sync-stripe-catalog.mjs --live
 ```
+
+**Portal configuration**: the same script creates or updates the one Mako-managed Customer Portal configuration (`packages/shared-backend/scripts/sync-portal-configuration.mjs`). It finds the configuration by metadata `mako_managed = 'true'`, because the list API cannot filter by metadata, and it never deletes anything. The configuration has these settings:
+
+- Customers can update their email, update the payment method, and see invoice history.
+- Customers can cancel at period end and give a reason.
+- Customers can switch between the two plan prices. `proration_behavior` is `none`.
+- A change to a lower amount is scheduled at period end (`schedule_at_period_end` with the `decreasing_item_amount` condition). Stripe supports only that condition.
+- The default return URL is `<FRONTEND_ORIGIN>/billing`.
+
+`is_default` is read-only in the Stripe API, so the script cannot make the configuration the default. The backend passes the configuration id on every portal session. If the configuration is missing, `POST /api/payments/portal-session` logs `portal.configuration_missing` and returns 500; run the sync script to fix it. Subscriptions use `billing_mode: flexible`.
 
 **Webhook endpoint**: production is `https://api.makocode.app/api/payments/webhook`. For local testing, use the Stripe CLI to forward events (see `docs/system/local-testing.md`).
 
@@ -125,13 +135,39 @@ STRIPE_SECRET_KEY=sk_live_... node packages/shared-backend/scripts/sync-stripe-c
 | `checkout.session.async_payment_failed` | Logged; grants nothing. |
 | `payment_intent.succeeded` | Legacy. Grants credits for PaymentIntents created before Checkout. Kept for one release, then removed. |
 | `payment_intent.payment_failed` | Logged; does not change balances. |
+| `invoice.paid` | Grants the plan's credits for a first or renewal invoice. |
+| `invoice.payment_failed` | Logged at warn level; grants nothing. |
+| `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted` | Re-sync the stored subscription row. |
+| `subscription_schedule.created`, `subscription_schedule.updated`, `subscription_schedule.released`, `subscription_schedule.canceled` | Re-sync the linked subscription so a scheduled plan change stays correct. |
+
+**Plan changes and credits**: credits come only from paid `subscription_create` and `subscription_cycle` invoices.
+
+- An upgrade with no proration makes no invoice in the middle of the cycle, so no credits are granted then.
+- A downgrade is scheduled at period end through a subscription schedule.
+- The next `subscription_cycle` invoice is charged at the new price and grants the new plan's credits.
+- A paid invoice with another `billing_reason` (for example `subscription_update`) grants nothing and logs `invoice.ignored_billing_reason` at warn level. Watch that log: it flags a paid invoice that granted no credits.
+
+**Logs to watch**: these events need an operator.
+
+| Log event | Level | Meaning |
+|---|---|---|
+| `invoice.unfulfillable` | error | A paid subscription invoice could not be matched to a plan or user. Nothing was granted. |
+| `invoice.ignored_billing_reason` | warn | A paid subscription invoice granted nothing because of its billing reason. |
+| `invoice.payment_failed` | warn | A renewal payment failed. |
+| `subscription.unmapped` | error | A subscription event has no matching user. The row was not written. |
+| `subscription.duplicate_live` | error | A user completed two subscriptions. Resolve the duplicate by hand. |
+| `portal.configuration_missing` | error | The portal configuration does not exist. Run the sync script. |
 
 **Stripe Dashboard setup**: do this once per Stripe account (test and live).
 
 - [ ] Enable Link and dynamic payment methods (Settings, Payment methods).
 - [ ] Set the head office address (Settings, Tax) and turn on Stripe Tax threshold monitoring. Mako does not collect tax.
-- [ ] Add the webhook endpoint with the URL above and subscribe it to the events in the table. Copy its signing secret into `STRIPE_WEBHOOK_SECRET`.
-- [ ] Run the catalog sync for the environment (see Catalog sync).
+- [ ] Add the webhook endpoint with the URL above and subscribe it to every event in the table: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `payment_intent.succeeded`, `payment_intent.payment_failed`, `invoice.paid`, `invoice.payment_failed`, all `customer.subscription.*` events, and `subscription_schedule.created`, `subscription_schedule.updated`, `subscription_schedule.released` and `subscription_schedule.canceled`. Copy its signing secret into `STRIPE_WEBHOOK_SECRET`.
+- [ ] Run the catalog sync for the environment, with `FRONTEND_ORIGIN` set (see Catalog sync). It also creates the portal configuration.
+- [ ] Turn on Smart Retries (Settings, Billing, Subscriptions and emails).
+- [ ] Turn on customer emails for failed payments and for expiring cards.
+- [ ] Turn on automatic card updates.
+- [ ] Set the subscription to cancel after all retries fail.
 
 ### Rate Limiters
 

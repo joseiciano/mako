@@ -28,7 +28,10 @@ import {
   InterviewerApplicationRepository,
   InterviewerApplicationService,
   CheckoutService,
+  createPortalConfigurationResolver,
+  InvoiceFulfillment,
   PaymentService,
+  PortalService,
   PremiumAvailabilityRepository,
   PremiumAvailabilityService,
   type PremiumAvailabilityServiceLogger,
@@ -110,6 +113,10 @@ import {
   type StripeClient,
   StripeCustomerRepository,
   StripeCustomerService,
+  StripeSubscriptionCanceller,
+  SubscriptionRepository,
+  SubscriptionService,
+  SubscriptionSync,
 } from '@mako/shared-backend'
 import type { Context, Next } from 'hono'
 import { Hono } from 'hono'
@@ -184,6 +191,9 @@ const consoleNotificationDispatchLogger: NotificationDispatchServiceLogger = {
 const consolePaymentLogger: PaymentServiceLogger = {
   info(event, context) {
     console.info(`[Payment] ${event}`, context)
+  },
+  warn(event, context) {
+    console.warn(`[Payment] ${event}`, context)
   },
   error(event, context) {
     console.error(`[Payment] ${event}`, context)
@@ -316,6 +326,12 @@ export function createApp(): Hono<{ Bindings: WorkerBindings }> {
         consoleAccountServiceLogger,
         premiumCancellationService,
         persistOutboxEvent,
+        queryExecutor
+          ? new StripeSubscriptionCanceller(
+              getStripeClient(context.bindings),
+              new SubscriptionRepository(queryExecutor),
+            )
+          : undefined,
       )
     },
     resolveSession: function resolveSession(context) {
@@ -536,9 +552,37 @@ export function createApp(): Hono<{ Bindings: WorkerBindings }> {
         new CreditRepository(queryExecutor),
         queryExecutor,
       )
+      const trustEventPayload = Boolean(context.bindings?.STRIPE_API_BASE_URL?.trim())
       return new PaymentService(stripe, creditService, CREDIT_PACKAGES, consolePaymentLogger, {
-        trustEventLineItems: Boolean(context.bindings?.STRIPE_API_BASE_URL?.trim()),
+        trustEventPayload,
+        invoiceFulfillment: new InvoiceFulfillment(
+          stripe,
+          creditService,
+          new StripeCustomerRepository(queryExecutor),
+          consolePaymentLogger,
+          trustEventPayload,
+        ),
+        subscriptionSync: new SubscriptionSync(
+          stripe,
+          new StripeCustomerRepository(queryExecutor),
+          new SubscriptionRepository(queryExecutor),
+          consolePaymentLogger,
+          trustEventPayload,
+        ),
       })
+    },
+    createSubscriptionService: function createSubscriptionService(context) {
+      return new SubscriptionService(new SubscriptionRepository(createDatabaseQueryExecutor(context.bindings)))
+    },
+    createPortalService: function createPortalService(context) {
+      const stripe = getStripeClient(context.bindings)
+      return new PortalService(
+        stripe,
+        new StripeCustomerRepository(createDatabaseQueryExecutor(context.bindings)),
+        createPortalConfigurationResolver({ stripe, logger: consolePaymentLogger }),
+        consolePaymentLogger,
+        context.bindings.FRONTEND_ORIGIN,
+      )
     },
     createCheckoutService: function createCheckoutService(context) {
       const stripe = getStripeClient(context.bindings)
@@ -550,6 +594,7 @@ export function createApp(): Hono<{ Bindings: WorkerBindings }> {
         consolePaymentLogger,
         context.bindings.FRONTEND_ORIGIN,
         new CreditRepository(queryExecutor),
+        new SubscriptionRepository(queryExecutor),
       )
     },
     resolveSession: function resolveSession(context) {

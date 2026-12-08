@@ -11,6 +11,7 @@ import {
   registerAccountController,
 } from './account-controller'
 import { AccountService } from './account-service'
+import { AccountSubscriptionCancelError } from './types'
 
 type TestBindings = Record<string, unknown>
 
@@ -108,6 +109,35 @@ describe('AccountController', function accountControllerSuite() {
 
     expect(response.status).toBe(200)
     await expect(response.json()).resolves.toEqual({ success: true })
+  })
+
+  it('DELETE /api/account returns 502 with a clear message when subscription cancellation fails', async function run() {
+    const app = createDeletionApp({
+      subscriptionCanceller: {
+        listLiveSubscriptionIds: async function list() {
+          return ['sub_1']
+        },
+        cancelSubscription: async function fail() {
+          throw new Error('stripe down')
+        },
+      },
+    })
+
+    const response = await app.request('/api/account', {
+      method: 'DELETE',
+      headers: {
+        'x-user-id': authenticatedUserId,
+        'x-user-email': 'user@mako.dev',
+      },
+    })
+
+    expect(response.status).toBe(502)
+    expect(response.headers.get('cache-control')).toBe('private, no-store')
+    await expect(response.json()).resolves.toEqual({
+      error: new AccountSubscriptionCancelError().message,
+    })
+    expect(new AccountSubscriptionCancelError().message).toMatch(/subscription/i)
+    expect(new AccountSubscriptionCancelError().message).toMatch(/not deleted/i)
   })
 
   it('returns unauthorized without session for companies', async function shouldRejectUnauthedCalls() {
@@ -616,6 +646,7 @@ function createAccountApp() {
 }
 
 function createDeletionApp(options?: {
+  subscriptionCanceller?: ConstructorParameters<typeof AccountService>[5]
   resolveSession?: Parameters<typeof registerAccountController<TestBindings>>[1]['resolveSession']
 }) {
   const app = new Hono<{ Bindings: TestBindings }>()
@@ -624,6 +655,11 @@ function createDeletionApp(options?: {
       queryExecutor: createDeleteQueryExecutor(),
       dataSource: createInMemoryAccountDataSource([]),
     }),
+    async function noopCleanupWorkflow() {},
+    undefined,
+    undefined,
+    undefined,
+    options?.subscriptionCanceller,
   )
 
   registerAccountController(app, {
