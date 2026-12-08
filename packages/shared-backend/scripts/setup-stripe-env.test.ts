@@ -534,4 +534,26 @@ describe('terminal confirm', function terminalConfirm() {
       }
     }
   })
+
+  it('drops escape sequences from secret input', async function stripEscapes() {
+    const tty = { stdin: Object.getOwnPropertyDescriptor(process.stdin, 'isTTY'), stdout: Object.getOwnPropertyDescriptor(process.stdout, 'isTTY') }
+    const stdin = process.stdin as unknown as { setRawMode?: (mode: boolean) => void }
+    const rawMode = stdin.setRawMode
+    Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true })
+    Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true })
+    stdin.setRawMode = function noop() {}
+    const write = process.stdout.write
+    process.stdout.write = function silent() { return true } as typeof process.stdout.write
+    try {
+      const pending = createTerminalPrompts().secret('Key')
+      process.stdin.emit('data', 'sk_\u001b[200~test\u001b[A_key\r')
+      await expect(pending).resolves.toBe('sk_' + 'test_key')
+    } finally {
+      process.stdout.write = write
+      stdin.setRawMode = rawMode
+      for (const [stream, saved] of [[process.stdin, tty.stdin], [process.stdout, tty.stdout]] as const) {
+        if (saved) { Object.defineProperty(stream, 'isTTY', saved) } else { delete (stream as { isTTY?: boolean }).isTTY }
+      }
+    }
+  })
 })
