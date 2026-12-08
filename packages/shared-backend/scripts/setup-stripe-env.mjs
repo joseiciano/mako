@@ -85,7 +85,12 @@ export async function runSetup({ environment, envFile, live, yes }, deps) {
   if (webhook.secret) {
     updates.STRIPE_WEBHOOK_SECRET = webhook.secret
   }
-  writeEnvFileAtomic(envFile, upsertEnv(readEnvFile(envFile), updates))
+  try {
+    writeEnvFileAtomic(envFile, upsertEnv(readEnvFile(envFile), updates))
+  } catch (error) {
+    const reason = redactSecrets(error instanceof Error ? error.message : error)
+    throw new Error(`Could not write ${envFile}: ${reason}${webhook.secret ? ` The new webhook signing secret was not saved and Stripe shows it only once. Delete endpoint ${webhook.endpoint.id} in the Stripe Dashboard, fix the file, and run this script again.` : ''}`)
+  }
   const keysWritten = Object.keys(updates)
 
   const catalogChanges = await sync({ stripe, frontendOrigin })
