@@ -33,7 +33,7 @@ export function assertKeyModes({ environment, live, secretKey, publishableKey })
 }
 
 function isLoopbackHost(hostname) {
-  return hostname === 'localhost' || hostname.endsWith('.localhost') || hostname.startsWith('127.') || hostname === '[::1]' || hostname === '0.0.0.0'
+  return hostname === 'localhost' || hostname.endsWith('.localhost') || /^127\.\d+\.\d+\.\d+$/.test(hostname) || hostname === '[::1]' || hostname === '0.0.0.0'
 }
 
 export function resolveOrigins({ environment, backendUrl, frontendOrigin }) {
@@ -104,7 +104,11 @@ async function createEndpoint({ stripe, url, environment, events }) {
 }
 
 export async function ensureWebhookEndpoint({ stripe, url, environment, events, storedSecret, confirm, skipConfirm = false, log }) {
-  const existing = (await listAllEndpoints(stripe)).find(function sameUrl(endpoint) { return endpoint.url === url })
+  const matches = (await listAllEndpoints(stripe)).filter(function sameUrl(endpoint) { return endpoint.url === url })
+  if (matches.length > 1) {
+    throw new Error(`Found ${matches.length} webhook endpoints for ${url} (${matches.map(function id(endpoint) { return endpoint.id }).join(', ')}). Delete the extras in the Stripe Dashboard, then run again.`)
+  }
+  const existing = matches[0]
 
   if (!existing) {
     const created = await createEndpoint({ stripe, url, environment, events })
@@ -125,6 +129,9 @@ export async function ensureWebhookEndpoint({ stripe, url, environment, events, 
   log('Stripe shows a signing secret only when it creates the endpoint, so it cannot be read back.')
   const approved = await confirm(`Delete endpoint ${existing.id} and create it again to get a new secret?`)
   if (!approved) {
+    if (existing.status === 'disabled' || !sameEvents(existing.enabled_events, events)) {
+      log(`Warning: ${existing.id} is ${existing.status === 'disabled' ? 'disabled' : 'subscribed to different events'} and was left as it is, so webhooks may not arrive.`)
+    }
     return { endpoint: existing, secret: null, action: 'kept-without-secret' }
   }
   const created = await createEndpoint({ stripe, url, environment, events })

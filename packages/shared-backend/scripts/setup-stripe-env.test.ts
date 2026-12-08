@@ -173,6 +173,12 @@ describe('loopback backend', function loopback() {
   })
 })
 
+describe('loopback lookalikes', function lookalikes() {
+  it('allows a public domain that starts with 127.', function publicDomain() {
+    expect(resolveOrigins({ environment: 'staging', backendUrl: 'https://127.example.test', frontendOrigin: 'https://f.example.test' }).backendOrigin).toBe('https://127.example.test')
+  })
+})
+
 describe('env file writer', function envWriter() {
   it('replaces existing keys, keeps other lines and comments, and appends missing keys', function upsert() {
     const text = '# top\nA=1\n\n# note\nexport STRIPE_SECRET_KEY=old\nB=two words\n'
@@ -325,6 +331,23 @@ describe('runSetup', function runSetupSuite() {
     await runSetup({ environment: 'staging', envFile: path, live: false, yes: true }, d)
     expect(parseEnv(readFileSync(path, 'utf8')).get('STRIPE_WEBHOOK_SECRET')).toBe(NEW_WHSEC)
     expect(log.join('\n')).toMatch(/by hand/)
+  })
+
+  it('refuses to guess when two endpoints share the URL', async function duplicates() {
+    const path = writeEnv(`${baseEnv}STRIPE_WEBHOOK_SECRET=${OLD_WHSEC}\n`)
+    const { stripe, calls } = createFakeStripe([{ id: 'we_a', url: STAGING_URL, enabled_events: EVENTS }, { id: 'we_b', url: STAGING_URL, enabled_events: EVENTS }])
+    const { prompts } = createPrompts({ secrets: [TEST_SK, TEST_PK] })
+    await expect(runSetup({ environment: 'staging', envFile: path, live: false, yes: true }, deps(stripe, prompts).deps)).rejects.toThrow(/we_a, we_b/)
+    expect(calls.updates).toHaveLength(0)
+  })
+
+  it('warns when a declined endpoint is disabled', async function warnDisabled() {
+    const path = writeEnv(baseEnv)
+    const { stripe } = createFakeStripe([{ id: 'we_mine', url: STAGING_URL, enabled_events: EVENTS, status: 'disabled' }])
+    const { prompts } = createPrompts({ secrets: [TEST_SK, TEST_PK], confirms: [false] })
+    const { deps: d, log } = deps(stripe, prompts)
+    await runSetup({ environment: 'staging', envFile: path, live: false, yes: true }, d)
+    expect(log.join('\n')).toMatch(/Warning: we_mine is disabled/)
   })
 
   it('refuses a file that git does not ignore, before any Stripe call', async function notIgnored() {
