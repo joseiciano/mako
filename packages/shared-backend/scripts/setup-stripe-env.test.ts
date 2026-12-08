@@ -161,8 +161,14 @@ describe('origin validation', function origins() {
   })
 
   it('allows http in staging and reduces the backend URL to its origin', function stagingHttp() {
-    expect(resolveOrigins({ environment: 'staging', backendUrl: 'http://localhost:8787/path?x=1', frontendOrigin: 'http://localhost:3000/' }))
-      .toEqual({ backendOrigin: 'http://localhost:8787', frontendOrigin: 'http://localhost:3000' })
+    expect(resolveOrigins({ environment: 'staging', backendUrl: 'http://b.example.test:8787/path?x=1', frontendOrigin: 'http://localhost:3000/' }))
+      .toEqual({ backendOrigin: 'http://b.example.test:8787', frontendOrigin: 'http://localhost:3000' })
+  })
+})
+
+describe('loopback backend', function loopback() {
+  it.each(['http://localhost:8787', 'http://api.localhost', 'http://127.0.0.1:8787', 'http://[::1]:8787', 'http://0.0.0.0:8787'])('staging rejects %s', function rejects(backendUrl) {
+    expect(() => resolveOrigins({ environment: 'staging', backendUrl, frontendOrigin: 'https://f.example.test' })).toThrow(/cannot reach/)
   })
 })
 

@@ -32,6 +32,10 @@ export function assertKeyModes({ environment, live, secretKey, publishableKey })
   }
 }
 
+function isLoopbackHost(hostname) {
+  return hostname === 'localhost' || hostname.endsWith('.localhost') || hostname.startsWith('127.') || hostname === '[::1]' || hostname === '0.0.0.0'
+}
+
 export function resolveOrigins({ environment, backendUrl, frontendOrigin }) {
   if (!backendUrl?.trim()) {
     throw new Error('BETTER_AUTH_URL is not set in the env file. Set it to the backend origin, e.g. https://api.example.com.')
@@ -44,6 +48,9 @@ export function resolveOrigins({ environment, backendUrl, frontendOrigin }) {
   }
   if (backend.protocol !== 'http:' && backend.protocol !== 'https:') {
     throw new Error('BETTER_AUTH_URL must be an http(s) URL.')
+  }
+  if (environment !== 'local' && isLoopbackHost(backend.hostname)) {
+    throw new Error(`BETTER_AUTH_URL points at ${backend.hostname}, which Stripe cannot reach. Use the public backend origin for ${environment}.`)
   }
   const frontend = assertFrontendOrigin(frontendOrigin)
   if (environment === 'production' && (!backend.origin.startsWith('https://') || !frontend.startsWith('https://'))) {
