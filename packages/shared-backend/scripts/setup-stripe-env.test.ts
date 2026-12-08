@@ -291,6 +291,24 @@ describe('runSetup', function runSetupSuite() {
     expect(parseEnv(readFileSync(path, 'utf8')).get('STRIPE_WEBHOOK_SECRET')).toBe(NEW_WHSEC)
   })
 
+  it('asks before keeping the stored webhook secret in staging without --yes, and recreates on no', async function keepAsk() {
+    const path = writeEnv(`${baseEnv}STRIPE_WEBHOOK_SECRET=${OLD_WHSEC}\n`)
+    const { stripe, calls } = createFakeStripe([{ id: 'we_mine', url: STAGING_URL, enabled_events: EVENTS }])
+    const { prompts, questions } = createPrompts({ secrets: [TEST_SK, TEST_PK], confirms: [true, false, true] })
+    await runSetup({ environment: 'staging', envFile: path, live: false, yes: false }, deps(stripe, prompts).deps)
+    expect(questions.some(function keep(q) { return /^Keep STRIPE_WEBHOOK_SECRET/.test(q) })).toBe(true)
+    expect(calls.deletes).toEqual(['we_mine'])
+    expect(parseEnv(readFileSync(path, 'utf8')).get('STRIPE_WEBHOOK_SECRET')).toBe(NEW_WHSEC)
+  })
+
+  it('does not ask about the stored webhook secret in staging with --yes', async function keepYes() {
+    const path = writeEnv(`${baseEnv}STRIPE_WEBHOOK_SECRET=${OLD_WHSEC}\n`)
+    const { stripe } = createFakeStripe([{ id: 'we_mine', url: STAGING_URL, enabled_events: EVENTS }])
+    const { prompts, questions } = createPrompts({ secrets: [TEST_SK, TEST_PK] })
+    await runSetup({ environment: 'staging', envFile: path, live: false, yes: true }, deps(stripe, prompts).deps)
+    expect(questions.some(function keep(q) { return /^Keep STRIPE_WEBHOOK_SECRET/.test(q) })).toBe(false)
+  })
+
   it('refuses a file that git does not ignore, before any Stripe call', async function notIgnored() {
     const path = writeEnv(baseEnv, 'env.staging.txt')
     const { stripe, calls } = createFakeStripe()
@@ -384,6 +402,15 @@ describe('production confirmations', function productionConfirms() {
 
     expect(questions.filter(function keep(q) { return /^Keep the/.test(q) })).toHaveLength(2)
     expect(questions.some(function account(q) { return /^Set up production/.test(q) })).toBe(true)
+  })
+
+  it('asks about the stored webhook secret in production even with --yes', async function productionKeepAsk() {
+    const path = writeEnv(`${baseEnv.replace(/staging/g, 'prod')}STRIPE_WEBHOOK_SECRET=${OLD_WHSEC}\n`, '.env.production')
+    const { stripe, calls } = createFakeStripe([{ id: 'we_mine', url: 'https://api-prod.example.test/api/payments/webhook', enabled_events: EVENTS }])
+    const { prompts, questions } = createPrompts({ secrets: [LIVE_SK, LIVE_PK], confirms: [true, true] })
+    await runSetup({ environment: 'production', envFile: path, live: true, yes: true }, deps(stripe, prompts).deps)
+    expect(questions.some(function keep(q) { return /^Keep STRIPE_WEBHOOK_SECRET/.test(q) })).toBe(true)
+    expect(calls.deletes).toHaveLength(0)
   })
 
   it('stops in production with --yes when the account is declined', async function productionDecline() {

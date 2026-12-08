@@ -96,7 +96,7 @@ async function createEndpoint({ stripe, url, environment, events }) {
   )
 }
 
-export async function ensureWebhookEndpoint({ stripe, url, environment, events, storedSecret, confirm, log }) {
+export async function ensureWebhookEndpoint({ stripe, url, environment, events, storedSecret, confirm, skipConfirm = false, log }) {
   const existing = (await listAllEndpoints(stripe)).find(function sameUrl(endpoint) { return endpoint.url === url })
 
   if (!existing) {
@@ -105,7 +105,8 @@ export async function ensureWebhookEndpoint({ stripe, url, environment, events, 
   }
 
   const hasSecret = storedSecret?.startsWith('whsec_') && storedSecret.length > 'whsec_'.length
-  if (hasSecret) {
+  const keepStored = hasSecret && (skipConfirm || await confirm(`Keep STRIPE_WEBHOOK_SECRET (${maskSecret(storedSecret)}) for ${existing.id}? Stripe cannot check it.`))
+  if (keepStored) {
     if (existing.status !== 'disabled' && sameEvents(existing.enabled_events, events)) {
       return { endpoint: existing, secret: storedSecret, action: 'unchanged' }
     }
@@ -113,7 +114,7 @@ export async function ensureWebhookEndpoint({ stripe, url, environment, events, 
     return { endpoint: { ...existing, enabled_events: [...events], status: 'enabled' }, secret: storedSecret, action: 'updated' }
   }
 
-  log(`Endpoint ${existing.id} already exists for ${url}, but the env file has no STRIPE_WEBHOOK_SECRET.`)
+  log(`Endpoint ${existing.id} already exists for ${url}, but ${hasSecret ? 'you chose not to keep the STRIPE_WEBHOOK_SECRET in the env file' : 'the env file has no STRIPE_WEBHOOK_SECRET'}.`)
   log('Stripe shows a signing secret only when it creates the endpoint, so it cannot be read back.')
   const approved = await confirm(`Delete endpoint ${existing.id} and create it again to get a new secret?`)
   if (!approved) {

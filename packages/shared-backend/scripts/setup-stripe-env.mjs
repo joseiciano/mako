@@ -78,6 +78,7 @@ export async function runSetup({ environment, envFile, live, yes }, deps) {
     events: webhookEvents,
     storedSecret: isPlaceholder(storedSecret) ? undefined : storedSecret,
     confirm: prompts.confirm,
+    skipConfirm,
     log,
   })
 
