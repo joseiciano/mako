@@ -86,7 +86,7 @@ export async function runSetup({ environment, envFile, live, yes }, deps) {
   if (webhook.secret) {
     updates.STRIPE_WEBHOOK_SECRET = webhook.secret
   }
-  writeEnvFileAtomic(envFile, upsertEnv(text, updates))
+  writeEnvFileAtomic(envFile, upsertEnv(readEnvFile(envFile), updates))
   const keysWritten = Object.keys(updates)
 
   const catalogChanges = await sync({ stripe, frontendOrigin })
