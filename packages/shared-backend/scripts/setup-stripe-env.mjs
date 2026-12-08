@@ -47,8 +47,7 @@ export async function runSetup({ environment, envFile, live, yes }, deps) {
   const { createStripe, prompts, webhookEvents, syncCatalog: sync, log } = deps
   // --yes only skips confirmations in staging. Production always asks.
   const skipConfirm = yes && environment !== 'production'
-  const text = readEnvFile(envFile)
-  const env = parseEnv(text)
+  const env = parseEnv(readEnvFile(envFile))
   const { backendOrigin, frontendOrigin } = resolveOrigins({
     environment,
     backendUrl: env.get('BETTER_AUTH_URL'),

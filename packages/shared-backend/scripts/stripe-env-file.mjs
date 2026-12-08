@@ -11,6 +11,12 @@ const ASSIGNMENT = /^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)=(.*)$/
 function unquote(raw) {
   const value = raw.trim()
   const first = value[0]
+  if (first === '"' || first === "'") {
+    const close = value.indexOf(first, 1)
+    if (close > 0 && (close === value.length - 1 || /^\s+#/.test(value.slice(close + 1)))) {
+      return value.slice(1, close)
+    }
+  }
   if ((first === '"' || first === "'") && value.length >= 2 && value.endsWith(first)) {
     return value.slice(1, -1)
   }
@@ -87,8 +93,8 @@ export function assertWritable(path) {
 export function writeEnvFileAtomic(path, text) {
   const target = realpathSync(path)
   const temp = join(dirname(target), `.${basename(target)}.${process.pid}.tmp`)
-  writeFileSync(temp, text, { mode: 0o600, flag: 'wx' })
   try {
+    writeFileSync(temp, text, { mode: 0o600, flag: 'wx' })
     chmodSync(temp, 0o600)
     renameSync(temp, target)
   } catch (error) {

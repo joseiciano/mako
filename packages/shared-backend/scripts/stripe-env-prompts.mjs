@@ -45,7 +45,7 @@ export function createPrompts() {
           }
         }
         function onData(chunk) {
-          for (const char of chunk) {
+          for (const char of chunk.replace(/\u001b\[[0-9;]*[A-Za-z~]/g, '')) {
             if (char === '\r' || char === '\n' || char === '\u0004') {
               return finish()
             }

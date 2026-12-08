@@ -194,6 +194,11 @@ describe('env file writer', function envWriter() {
     expect(upsertEnv('A=1\r\nSTRIPE_SECRET_KEY=old\r\n', { STRIPE_SECRET_KEY: 'new', B: '2' })).toBe('A=1\r\nSTRIPE_SECRET_KEY=new\r\nB=2\r\n')
   })
 
+  it('strips quotes from a quoted value followed by an inline comment', function quotedComment() {
+    expect(parseEnv('A="sk_test_abc" # staging\nB=\'x # y\'\n').get('A')).toBe('sk_' + 'test_abc')
+    expect(parseEnv('B=\'x # y\'\n').get('B')).toBe('x # y')
+  })
+
   it('parses quoted values and the last assignment wins', function parse() {
     const values = parseEnv('A="quoted"\nA=\'single\'\nexport B=plain\nD=value # note\n# C=comment\n')
     expect(values.get('A')).toBe('single')
