@@ -36,6 +36,10 @@ vi.mock('@tanstack/react-router', function mockRouter() {
   }
 })
 
+function visibleText(html: string) {
+  return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+}
+
 describe('dashboard-smart query state orchestration', function dashboardSmartSuite() {
   beforeEach(function resetMocks() {
     useAccountMock.mockReset()
@@ -71,9 +75,10 @@ describe('dashboard-smart query state orchestration', function dashboardSmartSui
     const html = renderToString(<DashboardSmart />)
 
     expect(html).toContain('No upcoming interviews.')
-    expect(html).toMatch(/rp-n">89<\/div><div class="mute">Credits/)
-    expect(html).toMatch(/rp-n">34<\/div><div class="mute">Free peer left/)
-    expect(html).toMatch(/rp-n">21<\/div><div class="mute">Free AI left/)
+    const text = visibleText(html)
+    expect(text).toContain('Credits 89')
+    expect(text).toContain('Free peer mocks left 34')
+    expect(text).toContain('Free AI mocks left 21')
   })
 
   it('renders populated state from successful query results', function run() {
@@ -99,7 +104,8 @@ describe('dashboard-smart query state orchestration', function dashboardSmartSui
 
     const html = renderToString(<DashboardSmart />)
 
-    expect(html).toMatch(/rp-n">2<\/div><div class="mute">Upcoming/)
+    expect(visibleText(html)).toContain('Upcoming 2')
+    expect(html).toContain('Upcoming interviews')
     expect(html).toContain('Peer to Peer')
     const expectedLocalTime = new Date('2026-04-10T10:30:00.000Z').toLocaleString('en-US', {
       month: 'short',

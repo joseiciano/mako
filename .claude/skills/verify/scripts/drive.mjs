@@ -12,6 +12,7 @@ const args = Object.fromEntries(
 )
 const port = process.env.VERIFY_PORT ?? '3000'
 const api = process.env.VERIFY_API ?? 'http://localhost:8788'
+const user = process.env.VERIFY_USER ?? 'learner@mako.test'
 const label = args.label ?? 'run'
 const routes = (args.routes ?? '/,/login,/register,/dashboard').split(',')
 const widths = (args.widths ?? '390,1440,1920').split(',').map(Number)
@@ -27,7 +28,7 @@ async function sessionCookies() {
   const response = await fetch(`${api}/api/auth/sign-in/email`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', origin: 'http://localhost:3000' },
-    body: JSON.stringify({ email: 'learner@mako.test', password: 'LocalDevPassw0rd!' }),
+    body: JSON.stringify({ email: user, password: 'LocalDevPassw0rd!' }),
   })
   if (!response.ok) throw new Error(`sign-in failed: ${response.status}`)
   return response.headers.getSetCookie().map(function parse(line) {
