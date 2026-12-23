@@ -9,6 +9,7 @@ import {
   createRouter,
 } from '@tanstack/react-router'
 import { routeTree } from '../../routeTree.gen'
+import { CATALOG } from '@mako/shared'
 import { PricingSection } from './pricing-section'
 
 vi.mock('@tanstack/react-router', async function mockRouter(importOriginal) {
@@ -92,9 +93,47 @@ describe('landing page at /', function () {
 })
 
 describe('pricing section', function () {
-  it('renders no pack or plan groups for empty lists', async function () {
+  it('renders every catalog pack and plan with its price and per-session cost', async function () {
     await renderLanding()
 
+    const pricing = document.getElementById('pricing') as HTMLElement
+    expect(within(pricing).getByText('Credit packs')).toBeTruthy()
+    expect(within(pricing).getByText('Monthly plans')).toBeTruthy()
+    for (const item of CATALOG) {
+      const credits =
+        item.kind === 'credit_pack'
+          ? item.credits_granted
+          : item.credits_per_period
+      const whole = item.amount_cents % 100 === 0
+      const price = (item.amount_cents / 100).toFixed(whole ? 0 : 2)
+      const perSession = (item.amount_cents / 100 / credits).toFixed(2)
+      const title =
+        item.kind === 'credit_pack' ? `${credits} credits` : item.display_name
+
+      expect(within(pricing).getByText(title)).toBeTruthy()
+      expect(pricing.textContent).toContain(`$${price}`)
+      expect(pricing.textContent).toContain(`$${perSession} per session`)
+    }
+  })
+
+  it('hides both groups when the lists are empty', async function () {
+    const rootRoute = createRootRoute()
+    const indexRoute = createRoute({
+      getParentRoute: function parent() {
+        return rootRoute
+      },
+      path: '/',
+      component: function Component() {
+        return <PricingSection packs={[]} plans={[]} />
+      },
+    })
+    const router = createRouter({
+      routeTree: rootRoute.addChildren([indexRoute]),
+      history: createMemoryHistory({ initialEntries: ['/'] }),
+    })
+    render(<RouterProvider router={router} />)
+
+    await screen.findByText('Start with a free mock')
     expect(screen.queryByText('Credit packs')).toBeNull()
     expect(screen.queryByText('Monthly plans')).toBeNull()
   })
