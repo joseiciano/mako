@@ -29,13 +29,13 @@ export type PricingSectionProps = {
 
 const GROUP_HEADING_CLASS =
   'mb-3 text-xs font-medium uppercase tracking-[0.08em] text-muted'
-const PRICE_CLASS = 'text-[22px] font-bold tabular-nums'
-const DETAIL_CLASS = 'text-sm font-medium tabular-nums text-muted'
+const PRICE_CLASS = 'text-[22px] leading-[normal] font-bold tabular-nums'
+const DETAIL_CLASS = 'text-sm leading-[normal] font-medium tabular-nums text-muted'
 
 function PackCard(props: PricingPackRow) {
   return (
     <div className={CARD_CLASS}>
-      <span className="text-[32px] font-bold tracking-[-0.04em] tabular-nums">
+      <span className="text-[32px] leading-[normal] font-bold tracking-[-0.04em] tabular-nums">
         {props.title}
       </span>
       <span className={PRICE_CLASS}>{props.price}</span>
@@ -47,7 +47,7 @@ function PackCard(props: PricingPackRow) {
 function PlanCard(props: PricingPlanRow) {
   return (
     <div className={CARD_CLASS}>
-      <span className="text-[32px] font-bold tracking-[-0.04em]">
+      <span className="text-[32px] leading-[normal] font-bold tracking-[-0.04em]">
         {props.name}
       </span>
       <span className={PRICE_CLASS}>
