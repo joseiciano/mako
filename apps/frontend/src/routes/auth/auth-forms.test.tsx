@@ -43,7 +43,7 @@ describe('auth dumb components', function () {
     expect(html).toContain('Log in')
     expect(html).toContain('Email')
     expect(html).toContain('Password')
-    expect(html).toContain('Create an account')
+    expect(html).toContain('Create a free account')
     expect(html).toContain('data-router-link="true"')
   })
 
