@@ -294,3 +294,11 @@ export type {
   PremiumSlotStatus,
   PublishPremiumSlotInput,
 } from './premium'
+
+export { CATALOG } from './payment-catalog'
+export type {
+  CatalogItem,
+  CatalogItemKind,
+  CreditPackItem,
+  SubscriptionPlanItem,
+} from './payment-catalog'
