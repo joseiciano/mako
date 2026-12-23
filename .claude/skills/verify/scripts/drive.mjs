@@ -99,13 +99,14 @@ async function reducedMotion(browser, cookies) {
 }
 
 const browser = await chromium.launch({ channel: 'chrome' })
-const cookies = await sessionCookies()
+const publicRoutes = ['/', '/login', '/register', '/privacy', '/terms']
+const cookies = routes.every((route) => publicRoutes.includes(route)) ? [] : await sessionCookies()
 const report = { base, label, pages: [], reducedMotion: [] }
 let failed = false
 
 for (const width of widths) {
   for (const route of routes) {
-    const authed = !['/', '/login', '/register'].includes(route)
+    const authed = !publicRoutes.includes(route)
     const context = await browser.newContext({ viewport: { width, height: 900 } })
     if (authed) await context.addCookies(cookies)
     const page = await context.newPage()
