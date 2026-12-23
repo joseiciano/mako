@@ -7,6 +7,17 @@ import { routeTree } from '../routeTree.gen'
 
 const authState = { isAuthenticated: true }
 
+vi.mock('@tanstack/react-router', async function mockRouter(importOriginal) {
+  const actual = await importOriginal<typeof import('@tanstack/react-router')>()
+
+  return {
+    ...actual,
+    HeadContent: function HeadContent() {
+      return null
+    },
+  }
+})
+
 vi.mock('../hooks/use-auth', function mockUseAuth() {
   return {
     authSessionQueryOptions: function authSessionQueryOptions() {
