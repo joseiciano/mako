@@ -92,20 +92,6 @@ describe('landing page at /', function () {
 })
 
 describe('pricing section', function () {
-  it('renders only the heading and call to action with empty lists', function () {
-    const { container } = render(
-      <RouterProvider
-        router={createRouter({
-          routeTree,
-          context: { queryClient: new QueryClient() },
-          history: createMemoryHistory({ initialEntries: ['/'] }),
-        })}
-      />,
-    )
-    expect(container).toBeTruthy()
-  })
-})
-describe('pricing section', function () {
   it('renders no pack or plan groups for empty lists', async function () {
     await renderLanding()
 
