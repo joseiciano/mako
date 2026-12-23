@@ -10,9 +10,9 @@
   --muted: #a3a39c;
   --accent: #c6f432;
   --on-accent: #0d0d0c;
-  --radius-control: 8px;
-  --radius-card: 12px;
-  --font-sans: "Geist", system-ui, sans-serif;
+  --r-control: 8px;
+  --r-card: 12px;
+  --font-body: "Geist", system-ui, sans-serif;
 }
 
 @theme {
@@ -25,9 +25,9 @@
   --color-muted: var(--muted);
   --color-accent: var(--accent);
   --color-on-accent: var(--on-accent);
-  --radius-control: 8px;
-  --radius-card: 12px;
-  --font-sans: "Geist", system-ui, sans-serif;
+  --radius-control: var(--r-control);
+  --radius-card: var(--r-card);
+  --font-sans: var(--font-body);
 }
 
 @custom-variant phone (@media (max-width: 720px));
@@ -42,7 +42,7 @@ body {
   body {
     background-color: var(--ground);
     color: var(--ink);
-    font-family: var(--font-sans);
+    font-family: var(--font-body);
   }
 }
 
