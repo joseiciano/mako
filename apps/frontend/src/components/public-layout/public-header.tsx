@@ -43,7 +43,8 @@ export function PublicHeader(props: PublicHeaderProps) {
   const { links = [], showSignUp = false } = props
 
   return (
-    <header className="mx-auto flex w-full max-w-[1280px] flex-wrap items-center justify-between gap-x-6 gap-y-1 border-b border-line px-8 py-3 phone:px-5">
+    <header className="border-b border-line">
+      <div className="mx-auto flex w-full max-w-[1280px] flex-wrap items-center justify-between gap-x-6 gap-y-1 px-8 py-3 phone:px-5">
       <Link
         to="/"
         className="inline-flex min-h-11 items-center text-2xl font-extrabold tracking-[-0.04em] text-ink no-underline"
@@ -70,6 +71,7 @@ export function PublicHeader(props: PublicHeaderProps) {
           </Link>
         ) : null}
       </nav>
+      </div>
     </header>
   )
 }
