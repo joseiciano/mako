@@ -18,7 +18,7 @@ export function RedesignShell(props: RedesignShellProps) {
       <header className="rp-top">
         <span className="rp-logo">Mako</span>
         <span className="rp-spacer" />
-        <span className="mute">{props.userName}</span>
+        <span className="mute rp-user">{props.userName}</span>
         <button type="button" className="rp-btn g" disabled={props.isSigningOut} onClick={props.onSignOut}>
           {props.isSigningOut ? 'Signing out...' : 'Sign out'}
         </button>
