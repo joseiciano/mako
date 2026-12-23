@@ -50,7 +50,7 @@ describe('auth dumb components', function () {
   it('renders signup form fields and call-to-action text', function () {
     const html = renderToString(
       <SignupDumb
-        values={{ name: '', email: '', password: '' }}
+        values={{ name: '', email: '', password: '', acceptedTerms: false }}
         errors={{}}
         formError={null}
         isSubmitting={false}
