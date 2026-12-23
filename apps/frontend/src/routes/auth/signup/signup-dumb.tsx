@@ -1,16 +1,20 @@
 import type { FormEvent } from 'react'
 import { Link } from '@tanstack/react-router'
+import { AuthSplitLayout } from '../shared/auth-split-layout'
+import { SignupPerksPanel } from './signup-perks-panel'
 
 export type SignupFormValues = {
   name: string
   email: string
   password: string
+  acceptedTerms: boolean
 }
 
 export type SignupFormErrors = {
   name?: string
   email?: string
   password?: string
+  terms?: string
 }
 
 type SignupDumbProps = {
@@ -18,97 +22,141 @@ type SignupDumbProps = {
   errors: SignupFormErrors
   formError: string | null
   isSubmitting: boolean
-  onValueChange: (field: keyof SignupFormValues, value: string) => void
+  onValueChange: (field: keyof SignupFormValues, value: string | boolean) => void
   onSubmit: (event: FormEvent<HTMLFormElement>) => void
 }
 
+const INPUT_CLASS =
+  'h-12 w-full rounded-control border border-line-strong bg-ground px-3.5 text-base text-ink'
+
+const TERMS_LINK_CLASS = 'text-ink underline underline-offset-[3px] hover:text-accent'
+
 export function SignupDumb(props: SignupDumbProps) {
   return (
-    <main className="mx-auto flex min-h-screen w-full max-w-md items-center px-6 py-16">
-      <section className="w-full rounded-2xl border border-slate-800 bg-slate-900/70 p-8 shadow-xl shadow-slate-950/40">
-        <p className="text-xs font-semibold uppercase tracking-[0.2em] text-emerald-300">
-          Get started
-        </p>
-        <h1 className="mt-2 text-3xl font-semibold text-white">Create account</h1>
-        <p className="mt-2 text-sm text-slate-300">
-          Practice interviews with peers and AI in one place.
-        </p>
+    <AuthSplitLayout panel={<SignupPerksPanel />}>
+      <h1 className="text-4xl font-extrabold tracking-[-0.045em] text-balance">
+        Create your free account
+      </h1>
+      <p className="text-base leading-normal text-muted">
+        Includes one free peer mock and one free AI mock. No card needed.
+      </p>
 
-        <form className="mt-8 space-y-5" onSubmit={props.onSubmit} noValidate>
-          <label className="block space-y-2">
-            <span className="text-sm font-medium text-slate-200">Name</span>
-            <input
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 outline-none transition focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/30"
-              type="text"
-              name="name"
-              autoComplete="name"
-              value={props.values.name}
-              onChange={function onNameChange(event) {
-                props.onValueChange('name', event.currentTarget.value)
-              }}
-            />
-            {props.errors.name ? (
-              <p className="text-sm text-rose-300">{props.errors.name}</p>
-            ) : null}
-          </label>
+      <form className="flex flex-col gap-5" onSubmit={props.onSubmit} noValidate>
+        <label className="flex flex-col gap-2">
+          <span className="text-sm font-semibold">Name</span>
+          <input
+            className={INPUT_CLASS}
+            type="text"
+            name="name"
+            autoComplete="name"
+            placeholder="Ada Lovelace"
+            value={props.values.name}
+            onChange={function onNameChange(event) {
+              props.onValueChange('name', event.currentTarget.value)
+            }}
+          />
+          {props.errors.name ? (
+            <p className="text-sm text-rose-300">{props.errors.name}</p>
+          ) : null}
+        </label>
 
-          <label className="block space-y-2">
-            <span className="text-sm font-medium text-slate-200">Email</span>
-            <input
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 outline-none transition focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/30"
-              type="email"
-              name="email"
-              autoComplete="email"
-              value={props.values.email}
-              onChange={function onEmailChange(event) {
-                props.onValueChange('email', event.currentTarget.value)
-              }}
-            />
-            {props.errors.email ? (
-              <p className="text-sm text-rose-300">{props.errors.email}</p>
-            ) : null}
-          </label>
+        <label className="flex flex-col gap-2">
+          <span className="text-sm font-semibold">Email</span>
+          <input
+            className={INPUT_CLASS}
+            type="email"
+            name="email"
+            autoComplete="email"
+            placeholder="you@example.com"
+            value={props.values.email}
+            onChange={function onEmailChange(event) {
+              props.onValueChange('email', event.currentTarget.value)
+            }}
+          />
+          {props.errors.email ? (
+            <p className="text-sm text-rose-300">{props.errors.email}</p>
+          ) : null}
+        </label>
 
-          <label className="block space-y-2">
-            <span className="text-sm font-medium text-slate-200">Password</span>
+        <div className="flex flex-col gap-2">
+          <label className="flex flex-col gap-2">
+            <span className="text-sm font-semibold">Password</span>
             <input
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 outline-none transition focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/30"
+              className={INPUT_CLASS}
               type="password"
               name="password"
               autoComplete="new-password"
+              aria-describedby="password-hint"
               value={props.values.password}
               onChange={function onPasswordChange(event) {
                 props.onValueChange('password', event.currentTarget.value)
               }}
             />
-            {props.errors.password ? (
-              <p className="text-sm text-rose-300">{props.errors.password}</p>
-            ) : null}
           </label>
+          <span id="password-hint" className="text-[13px] text-muted">
+            At least 8 characters.
+          </span>
+          {props.errors.password ? (
+            <p className="text-sm text-rose-300">{props.errors.password}</p>
+          ) : null}
+        </div>
 
-          {props.formError ? (
-            <p className="rounded-lg border border-rose-900 bg-rose-950/40 px-3 py-2 text-sm text-rose-300">
-              {props.formError}
+        <div className="flex flex-col gap-2">
+          <div className="flex items-start gap-3">
+            <input
+              id="accepted-terms"
+              className="size-[22px] flex-none accent-accent"
+              type="checkbox"
+              name="acceptedTerms"
+              checked={props.values.acceptedTerms}
+              aria-invalid={props.errors.terms ? true : undefined}
+              aria-describedby={props.errors.terms ? 'accepted-terms-error' : undefined}
+              onChange={function onTermsChange(event) {
+                props.onValueChange('acceptedTerms', event.currentTarget.checked)
+              }}
+            />
+            <label
+              htmlFor="accepted-terms"
+              className="text-sm leading-normal text-muted"
+            >
+              I agree to the{' '}
+              <Link to="/terms" className={TERMS_LINK_CLASS}>
+                Terms and conditions
+              </Link>{' '}
+              and have read the{' '}
+              <Link to="/privacy" className={TERMS_LINK_CLASS}>
+                Privacy policy
+              </Link>
+            </label>
+          </div>
+          {props.errors.terms ? (
+            <p id="accepted-terms-error" className="text-sm text-rose-300">
+              {props.errors.terms}
             </p>
           ) : null}
+        </div>
 
-          <button
-            type="submit"
-            disabled={props.isSubmitting}
-            className="inline-flex w-full items-center justify-center rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-emerald-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-70"
-          >
-            {props.isSubmitting ? 'Creating account...' : 'Create account'}
-          </button>
-        </form>
+        {props.formError ? (
+          <p className="rounded-control border border-rose-900 bg-rose-950/40 px-3 py-2 text-sm text-rose-300">
+            {props.formError}
+          </p>
+        ) : null}
 
-        <p className="mt-6 text-sm text-slate-300">
-          Already have an account?{' '}
-          <Link to="/login" className="font-semibold text-emerald-300">
-            Log in
-          </Link>
-          .
-        </p>
-      </section>
-    </main>
+        <button
+          type="submit"
+          disabled={props.isSubmitting}
+          className="h-[52px] w-full rounded-control bg-accent text-base font-bold text-on-accent transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-70"
+        >
+          {props.isSubmitting ? 'Creating account...' : 'Create account'}
+        </button>
+      </form>
+
+      <p className="text-[15px] text-muted">
+        Already have an account?{' '}
+        <Link to="/login" className="font-bold text-ink">
+          Log in
+        </Link>
+      </p>
+    </AuthSplitLayout>
   )
 }

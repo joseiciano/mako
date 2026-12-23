@@ -12,6 +12,8 @@ import {
   type SignupFormValues,
 } from './signup-dumb'
 
+const TERMS_ERROR = 'Accept the Terms and conditions to create an account.'
+
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 export function validateSignupForm(values: SignupFormValues): SignupFormErrors {
@@ -31,6 +33,10 @@ export function validateSignupForm(values: SignupFormValues): SignupFormErrors {
     errors.password = 'Password must be at least 8 characters.'
   }
 
+  if (!values.acceptedTerms) {
+    errors.terms = TERMS_ERROR
+  }
+
   return errors
 }
 
@@ -38,7 +44,8 @@ export function hasSignupErrors(errors: SignupFormErrors): boolean {
   return (
     typeof errors.name === 'string' ||
     typeof errors.email === 'string' ||
-    typeof errors.password === 'string'
+    typeof errors.password === 'string' ||
+    typeof errors.terms === 'string'
   )
 }
 
@@ -49,14 +56,18 @@ export function SignupSmart() {
     name: '',
     email: '',
     password: '',
+    acceptedTerms: false,
   })
   const [errors, setErrors] = useState<SignupFormErrors>({})
   const [formError, setFormError] = useState<string | null>(null)
 
   const signupMutation = useMutation({
     mutationFn: async function signUpWithEmail(input: SignupFormValues) {
+      const { name, email, password } = input
       const result = await authClient.signUp.email({
-        ...input,
+        name,
+        email,
+        password,
         callbackURL: new URL('/login?verified=true', window.location.origin)
           .toString(),
       })
@@ -72,7 +83,10 @@ export function SignupSmart() {
     },
   })
 
-  function handleValueChange(field: keyof SignupFormValues, value: string) {
+  function handleValueChange(
+    field: keyof SignupFormValues,
+    value: string | boolean,
+  ) {
     setValues(function updateValues(previousValues) {
       return {
         ...previousValues,
@@ -81,9 +95,10 @@ export function SignupSmart() {
     })
 
     setErrors(function clearFieldError(previousErrors) {
+      const errorKey = field === 'acceptedTerms' ? 'terms' : field
       return {
         ...previousErrors,
-        [field]: undefined,
+        [errorKey]: undefined,
       }
     })
   }
