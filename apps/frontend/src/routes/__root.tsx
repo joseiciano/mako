@@ -24,10 +24,23 @@ export const rootRoute = createRootRouteWithContext<RouterContext>()({
           content: 'width=device-width, initial-scale=1',
         },
         {
-          title: 'Mako Frontend',
+          title: 'Mako',
         },
       ],
       links: [
+        {
+          rel: 'preconnect',
+          href: 'https://fonts.googleapis.com',
+        },
+        {
+          rel: 'preconnect',
+          href: 'https://fonts.gstatic.com',
+          crossOrigin: 'anonymous',
+        },
+        {
+          rel: 'stylesheet',
+          href: 'https://fonts.googleapis.com/css2?family=Geist:wght@400..800&display=swap',
+        },
         {
           rel: 'stylesheet',
           href: appCss,
@@ -48,7 +61,7 @@ function RootDocument() {
       <head>
         <HeadContent />
       </head>
-      <body className="bg-slate-950 text-slate-100 antialiased">
+      <body className="bg-ground font-sans text-ink antialiased">
         <QueryClientProvider client={queryClient}>
           <Outlet />
         </QueryClientProvider>
